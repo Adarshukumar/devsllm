@@ -54,5 +54,6 @@ nav:
   - Design notes: DESIGN.md
   - Testing: TESTING.md
   - Reliability: RELIABILITY.md
+  - Releasing: RELEASING.md
   - File inventory: FILE_INVENTORY.md
   - Troubleshooting: TROUBLESHOOTING.md

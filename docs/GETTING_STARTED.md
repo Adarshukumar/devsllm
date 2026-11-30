@@ -4,6 +4,16 @@ This guide takes you from an extracted project folder to your first request. You
 
 > **Before you begin:** A provider can be listed but still unavailable. A prompt sent with DevsLLM goes to a third-party provider.
 
+## Install from PyPI
+
+After a release is successfully published, install the package with:
+
+```bash
+python -m pip install devsllm
+```
+
+Until then, use the prepared distribution or follow the source-install steps below.
+
 ## Step 1: Open the project
 
 Choose one of the following:

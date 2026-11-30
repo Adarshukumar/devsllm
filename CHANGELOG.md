@@ -18,10 +18,10 @@ All notable changes to this project. Versions follow [SemVer](https://semver.org
 
 ## [1.0.0] — 2026-11-30
 
-First public release, published as **DevsLLM** by
+Initial release prepared as **DevsLLM** by
 [Adarshukumar](https://github.com/Adarshukumar/).
 
-The public release introduces a text-chat client, provider catalogue, command-line
+This release introduces a text-chat client, provider catalogue, command-line
 interface, and local HTTP server under the DevsLLM package.
 
 ### Added

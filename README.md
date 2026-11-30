@@ -54,6 +54,14 @@ For streaming, failover applies only before the first text or tool-call chunk; a
 
 ## Get started
 
+Once a release has been successfully published to PyPI, install it with:
+
+```bash
+python -m pip install devsllm
+```
+
+The steps below show how to install the project from source. Until publication is complete, use the source or prepared wheel instead of the PyPI command.
+
 ### 1. Open the project
 
 Choose how you want to get the project:
@@ -267,6 +275,7 @@ The server defaults to `127.0.0.1:8099` and implements a subset of the OpenAI ch
 | [Providers](docs/PROVIDERS.md) | Read adapter and provider-specific notes. |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Diagnose common problems. |
 | [Reliability review](docs/RELIABILITY.md) | Understand remaining risks and limitations. |
+| [Release guide](docs/RELEASING.md) | Connect GitHub to PyPI and publish version tags. |
 | [Documentation home](docs/README.md) | Browse all guides and architecture notes. |
 
 ---

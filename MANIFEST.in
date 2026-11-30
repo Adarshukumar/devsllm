@@ -1,0 +1,6 @@
+include README.md PYPI_README.md CHANGELOG.md CONTRIBUTING.md mkdocs.yml
+include LICENSE LICENSE-APACHE-2.0.txt
+graft docs
+graft examples
+graft tests
+global-exclude __pycache__ *.py[cod] .DS_Store
