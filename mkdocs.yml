@@ -1,0 +1,38 @@
+site_name: DevsLLM
+site_description: 38 text providers behind one OpenAI-compatible interface, with honest failover.
+repo_url: https://github.com/Adarshukumar/
+site_author: Adarshukumar
+theme:
+  name: material
+  palette:
+    - scheme: slate
+      primary: teal
+      accent: teal
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.tabbed:
+      alternate_style: true
+nav:
+  - Overview: README.md
+  - Docs index: docs/README.md
+  - Recipes: docs/RECIPES.md
+  - Architecture: docs/ARCHITECTURE.md
+  - API: docs/API.md
+  - Providers: docs/PROVIDERS.md
+  - CLI: docs/CLI.md
+  - Server: docs/SERVER.md
+  - Design notes: docs/DESIGN.md
+  - Testing: docs/TESTING.md
+  - Troubleshooting: docs/TROUBLESHOOTING.md
+  - Changelog: CHANGELOG.md
+  - Contributing: CONTRIBUTING.md
