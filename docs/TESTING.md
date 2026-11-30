@@ -1,6 +1,6 @@
 # Testing
 
-The suite is designed to be offline: fake providers and a local HTTP server avoid real provider calls. The original snapshot contained 30 tests; additional regression checks have since been added. The restructured version was not run or live-verified as part of this change.
+The suite is designed to be offline: fake providers and a local HTTP server avoid real provider calls. The original snapshot contained 30 tests; additional regression checks have since been added. The project owner reports recent testing; the results and coverage of that testing are not included here. Tests were not rerun during this documentation update.
 
 ```bash
 python -m pytest tests -q

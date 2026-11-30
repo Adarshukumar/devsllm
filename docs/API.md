@@ -22,7 +22,7 @@ Client(
     exclude=None,               # iterable of provider names to never route to
     drop_auth_providers=True,   # skip auth/policy-gated providers
     attempts=5,                 # failover budget per call
-    timeout=25.0,               # hard deadline per attempt (seconds); None disables
+    timeout=25.0,               # caller wait per attempt (seconds); None disables
     print_provider_info=False,  # print which provider served each call
 )
 ```
@@ -67,8 +67,8 @@ create(
 ```python
 reply.choices[0].message.content     # str
 reply.choices[0].finish_reason       # "stop" | ...
-reply.model                          # model the provider actually used
-reply.usage.total_tokens             # may be 0 when the provider reports nothing
+reply.model                          # provider-reported model; may be an alias
+reply.usage                          # may be None or contain estimated counts
 reply.id, reply.created, reply.object
 ```
 
@@ -93,8 +93,7 @@ catalog.providers()            # provider names present in the catalogue
 catalog.count()                # total ids
 ```
 
-`Catalog` is a thin, cache-friendly view. It never raises on a provider that
-misbehaves — a provider that fails discovery simply contributes nothing.
+`Catalog` is a cache-friendly view of class-declared model IDs. Refreshing it does not initialize providers or verify that an upstream service is live. Lists can be empty or stale.
 
 ---
 
@@ -134,7 +133,8 @@ Guidance:
 |---|---|
 | `devsllm.Tool` | callback wrapper understood by providers that support function calling |
 | `devsllm.AgentSmith` | user-agent / fingerprint generator used by browser-driven providers |
-| `devsllm.streams` | `sanitize_stream`, `format_prompt`, `count_tokens` helpers |
+| `devsllm.streams` | stream sanitation helpers, including `sanitize_stream` |
+| `devsllm.providers.utils` | prompt formatting, response models, and token-count helpers |
 | `devsllm.prompts` | prompt templates (`system`, `code`, `summarize`, ...) |
 | `devsllm.discovery` | live model discovery helpers |
 

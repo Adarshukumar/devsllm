@@ -1,187 +1,134 @@
 # Architecture
 
-How a call travels through DevsLLM, what each layer owns, and where you can cut in.
-
----
+This guide explains how a request moves through DevsLLM, how a provider is selected, and what happens when a request fails.
 
 ## 1. Layer map
 
-```
-                      ┌──────────────────────────────┐
-   you ──────────────▶│  devsllm (CLI)                │
-                      │  devsllm-serve (HTTP/SSE)     │  ← surfaces, zero provider logic
-                      └──────────────┬───────────────┘
-                                     │
-                      ┌──────────────▼───────────────┐
-                      │  Client                       │
-                      │   ├─ _plan(model)  → chain    │  ← candidate selection
-                      │   ├─ _guarded()    → deadline │  ← supervision
-                      │   ├─ _note()       → score    │  ← session memory
-                      │   └─ _instance()   → cache    │  ← one instance per provider
-                      └──────────────┬───────────────┘
-                                     │
-                      ┌──────────────▼───────────────┐
-                      │  providers/*                  │  ← 38 adapters, one shape
-                      │  chat.completions.create()    │
-                      └──────┬───────────────┬────────┘
-                             │               │
-              ┌──────────────▼───┐   ┌───────▼─────────────┐
-              │ net/ (transport) │   │ identity/ (AgentSmith)│
-              │ _http · proxies  │   │ UA + fingerprint gen  │
-              │ CDP / stealth    │   └───────────────────────┘
-              └──────────────────┘
+```text
+Your application / CLI / HTTP client
+                │
+                ▼
+        Client.chat.completions
+                │
+                ├── Plan eligible candidates
+                ├── Try each candidate within the attempt budget
+                ├── Record failures and rank future candidates
+                └── Return a response or a failure trail
+                │
+                ▼
+       Provider-specific adapter
+                │
+                ├── HTTP / streaming transport
+                └── Browser transport, where required
+                │
+                ▼
+        Third-party provider
 ```
 
-Support libraries used across layers: `catalog` (models), `core` (base classes and
-response models), `errors` (exception tree), `streams` (chunk sanitation),
-`toolkit` + `helpers` (utilities), `prompts` (templates), `discovery` (live model
-probing).
+| Layer | Main location | Responsibility |
+| :--- | :--- | :--- |
+| Python interface | `devsllm/client.py` | Request planning, attempt supervision, failover and instance caching. |
+| CLI and server | `devsllm/cli.py`, `devsllm/api/` | User-facing commands and the local HTTP/SSE interface. |
+| Providers | `devsllm/providers/` | Translate chat calls into provider-specific requests and responses. |
+| Networking | `devsllm/net/` | HTTP, proxies and browser-related transports. |
+| Supporting modules | `catalog.py`, `streams.py`, `discovery.py`, `identity/` | Model inventory, stream helpers, discovery and client identity. |
 
-**Rule of the codebase:** only `client.py` knows about *more than one* provider.
-Providers never import each other, and they know nothing about failover.
-
----
+Provider behavior differs: a common interface does not mean that every adapter implements every OpenAI option or returns identical metadata.
 
 ## 2. Request lifecycle
 
-A single `create()` call, step by step:
+Consider a non-streaming request:
 
-```
-create(model, messages, stream=False, **kwargs)
- │
- ├─1─ _plan(model)
- │      registry scan → allowed() filter (exclude, drop_auth_providers, provider=)
- │      addressing:
- │        "auto"        → all allowed, shuffled, ranked by scoreboard
- │        "Prov/model"  → exactly that provider, model stripped of prefix
- │        "bare-id"     → exact match → substring → difflib fuzzy → fallback
- │      returns [(name, cls, resolved_model), ...]  ← a *chain*, not a choice
- │
- ├─2─ budget = attempts or Client.attempts
- │
- ├─3─ for attempt, (name, cls, resolved) in chain[:budget]:
- │        instance = _instance(name, cls)                (cached, one per provider)
- │        response = _guarded(name, call)                (hard timeout, see §4)
- │        if not _usable(response): fail("empty completion")
- │        _note(name, ok=True); return response
- │      on failure: _note(name, ok=False); trail.append(reason); continue
- │
- └─4─ raise NoProviderAvailable("; ".join(trail), trail)
+```python
+from devsllm import Client
+
+client = Client(attempts=3, timeout=25)
+reply = client.chat.completions.create(
+    model="auto",
+    messages=[{"role": "user", "content": "Hello"}],
+)
 ```
 
-Streaming takes a different branch at step 3:
+The client performs these steps:
 
-```
-gen  = instance.chat.completions.create(stream=True, ...)
-it   = iter(gen)
-first = _first_content(name, it)     # skip role-only chunks, require real text
-return _relay(first, it)             # hand back a generator that always has content
-```
+1. **Validate input.** The model must be a string and messages must be a sequence of dictionaries.
+2. **Plan candidates.** `_plan()` uses the model, pinned provider, exclusions and auth/policy flag to create a candidate list. Class-declared model IDs are consulted without starting provider sessions.
+3. **Set the budget.** The per-call `attempts` value, if supplied, overrides the client default. The client tries no more than that many candidates.
+4. **Create or reuse a provider instance.** `_instance()` selects provider-scoped credentials and caches an instance for the provider/key pair.
+5. **Run an attempt.** `_guarded()` waits for the provider up to the configured timeout. The provider receives the messages, resolved model and applicable options.
+6. **Check the result.** A completion is usable when the first choice has non-whitespace text or tool calls. An exception, timeout or empty response is treated as a failed attempt.
+7. **Return or continue.** On success the response is returned. On failure the client records the reason, updates the scoreboard and tries the next candidate.
+8. **Report exhaustion.** If no candidate succeeds, `NoProviderAvailable` is raised. Its `trail` contains the recorded attempt descriptions.
 
-The first chunk is pulled **before** the generator is returned. This is the whole
-trick: a caller who writes `for chunk in create(stream=True)` can still get a
-failover, because the failure happens inside `create`, not on first iteration.
-
----
+The content check does **not** prove an answer is correct. In particular, non-empty text containing an upstream error may still look like a successful answer if an adapter does not raise it as an exception.
 
 ## 3. Addressing
 
-`_plan` uses declared class model lists and does not instantiate adapters or initiate network discovery.
+| Request | Planning behavior |
+| :--- | :--- |
+| `model="auto"` | Eligible providers are ranked. Each receives its first declared model, or `auto` when none is declared. |
+| `model="Provider/model-id"` | A recognized provider prefix pins that provider and removes the prefix. |
+| `provider="Provider"` | Explicitly pins the provider; `model="auto"` uses its first declared model if available. |
+| Bare model ID | Exact matches are preferred, then substring matches, then close fuzzy matches; unknown IDs may be tried against up to two candidates. |
 
-| input | resolution |
-|---|---|
-| `"auto"` / `""` | every allowed provider, shuffled, known-bad ones demoted |
-| `"Venice/deepseek-v4-flash"` | `Venice` only, model `deepseek-v4-flash` |
-| `"gemini-3.6-flash"` | providers declaring it (exact) → rest of pool as backup |
-| `"gemini"` | substring match across declared ids |
-| `"gemmini-3.6-flsh"` | `difflib.get_close_matches`, cutoff 0.6, top 3 |
-| `"totally-unknown"` | two arbitrary providers with the raw string |
+For exact and substring matches, other eligible providers may follow the preferred matches in the chain. A substring match uses a declared matching ID for each matching provider. Fuzzy matching can choose a different model ID; use a full provider/model and verify the adapter when the precise model matters.
 
-Why the fallback instead of an error: providers accept ids they never declare
-(pass-through to an upstream router). Refusing to try would be less useful than
-trying and reporting the trail.
+Exclusions and `drop_auth_providers` apply to pins too. If an explicit `provider=` is unknown or excluded, the client does not silently choose a different provider. A pinned provider has no provider-level failover.
 
-Exclusions and `drop_auth_providers` apply to explicitly pinned providers too.
-An unknown explicit provider does not fall back. `provider=...` with `model="auto"`
-chooses the provider's first declared model, when available.
+## 4. Failover and the scoreboard
 
----
+The client keeps a failure count per provider **inside each `Client` instance**:
 
-## 4. Supervision: deadlines and worker limits
+- A failure increments the provider's count.
+- A success clears that provider's count.
+- Candidates are shuffled and then sorted by failure count, so equal scores can appear in a different order.
 
-Each timed attempt runs in a daemon thread, with a per-client limit of 32
-outstanding workers. The caller waits up to `timeout` for the result. Python
-cannot safely stop a running thread: on timeout the work can continue, holding
-resources and making side effects, until the provider returns. Saturation causes
-new timed attempts to fail rather than spawning unlimited abandoned threads.
-`timeout=None` disables this supervision. The streaming deadline covers opening
-and the first content or tool-call chunk only; later iteration is not bounded.
-Provider construction occurs outside the client state lock so a hung constructor
-cannot hold that lock indefinitely.
+This is a ranking mechanism, not a circuit breaker. It has no timed cooldown, persistence across processes or guarantee that a previously failed provider will be retried immediately. With a small attempt budget, providers at the end of the list may not be tried.
 
----
+## 5. Timeouts and resource limits
 
-## 5. Session scoreboard
+For timed attempts, the client starts a daemon worker and waits up to `timeout` seconds. Each client allows up to 32 outstanding timed workers. If that limit is reached, further timed attempts fail until slots become available.
 
-`Client._failures: dict[str, int]` — incremented on failure, cleared on success.
+A timeout **does not cancel** provider code. The worker can continue holding sockets, performing network calls or producing side effects until it returns. `timeout=None` or a non-positive timeout disables this supervision and the worker-slot limit. Provider construction occurs outside the client state lock so a stuck constructor does not hold that lock indefinitely.
 
-```
-_rank(pool): shuffle(pool) → stable sort by _failures.get(name, 0)
-```
+Attempt timeouts are per candidate, not a single end-to-end deadline. Other work, such as planning, contributes to overall latency.
 
-Shuffle first, then sort: providers with equal scores stay in random order (variety,
-load spreading), while provider that just failed sinks to the back. Because the sort
-is stable and the key is a counter, a provider recovers the moment it works again —
-there is no cooldown timer to wait out, and nothing is persisted to disk.
+## 6. Streaming
 
-This is deliberately *not* a circuit breaker. A breaker needs a reset policy, a
-clock, and usually a background task; a counter aliased to "how recently did this
-hurt me" gets 90% of the benefit for ten lines and no state machine.
+Streaming requires a different failure boundary:
 
----
+1. The client opens the provider stream and pulls up to eight initial chunks.
+2. Chunks without text or tool-call content are skipped while looking for a usable first chunk.
+3. If opening fails or no usable chunk arrives within that lookahead, the client can try another candidate.
+4. After the first usable chunk, the client returns an iterator that relays subsequent chunks.
+5. A later error propagates to the caller; the client does not switch providers mid-answer.
 
-## 6. Response normalization
+The attempt deadline covers opening and the first usable chunk, **not** the rest of iteration. A provider may also emulate streaming by delivering content in larger pieces rather than true token-by-token output.
 
-Every provider ultimately returns one of:
+## 7. Credentials, proxies and privacy
 
-* `providers.utils.ChatCompletion` — `id`, `object`, `created`, `model`, `choices[]`, `usage`
-* `providers.utils.ChatCompletionChunk` — same, but `choices[i].delta` instead of `.message`
+- `api_keys={"Provider": "..."}` maps a key to a provider name. It takes precedence over the generic `api_key`.
+- A generic `api_key` is passed only when the request explicitly pins a single provider. It is not automatically forwarded across the candidate pool.
+- `proxies` is passed only to constructors that explicitly accept it, and known unsupported handling is rejected. An accepted argument does not prove that every HTTP or browser request uses the proxy; verify the adapter before relying on it.
+- Automatic failover can send the same messages to multiple third-party services. Do not send sensitive data without reviewing their privacy and retention policies.
 
-`_usable()` inspects `choices[0].message`: any non-whitespace `content` or a
-`tool_calls` list counts as usable. Everything else is a failure, including the
-increasingly common "provider returned its own error text as content" case — which
-is caught upstream by the provider, not here.
+Some providers need a key, a browser or another form of configuration. `required_auth` is also used as a policy opt-in flag; it does not always mean an API key is the only requirement.
 
-Adapter quirks (HTML instead of JSON, SSE labelled as JSON, WAV-in-MP3-style lies)
-are handled *inside* the adapter, so the client stays simple.
+## 8. Concurrency and server behavior
 
----
+A `Client` shares its provider instances and scoreboard across its calls. The instance cache and scoreboard updates use a lock, but individual provider sessions and adapter-level state are not all verified thread-safe. Use separate clients or external synchronization if your workload requires it.
 
-## 7. Concurrency
+The local HTTP server shares a client across request threads. It provides a subset of the OpenAI chat API and listens on loopback by default. It has no built-in authentication or TLS. See the [server guide](SERVER.md) before exposing it remotely.
 
-* `Client` is thread-safe for instance caching (`threading.RLock`).
-* Provider instances are shared per client. Adapters and their sessions are not all
-  proven thread-safe; use external synchronization or separate clients where needed.
-* The HTTP server is `ThreadingHTTPServer`, one thread per request, each sharing the
-  same `Client` — so the scoreboard is shared, which is exactly what you want for a
-  long-lived server.
-* Several adapters also maintain module-level state; treat concurrency guarantees as adapter-specific.
+## 9. Where to make a change
 
----
+| Goal | Start here |
+| :--- | :--- |
+| Adjust selection policy | `Client._plan()` in `devsllm/client.py` |
+| Change supervision or scoring | `Client._guarded()`, `_note()` and `_rank()` |
+| Add an adapter | `devsllm/providers/` and its package exports; see [Providers](PROVIDERS.md) |
+| Add a CLI command | `devsllm/cli.py` |
+| Change the HTTP interface | `devsllm/api/` |
+| Inspect declared models | `devsllm/catalog.py` |
 
-## 8. Extension points
-
-| you want | cut in at |
-|---|---|
-| a new provider | `devsllm/providers/yours.py` + export in `providers/__init__.py` |
-| different selection policy | subclass `Client`, override `_plan` |
-| different supervision | pass `timeout=None`, wrap `create()` yourself |
-| your own transport | implement a class with `chat.completions.create` and inject it in `_registry` (this is how the tests work) |
-| a different front end | import `Client`; nothing in `cli.py`/`api/` is required |
-| your own model catalogue | `catalog.model` is a module-level object with `list()`/`search()` |
-
----
-
-## 9. Why the module names are what they are
-
-The package was rebuilt from an Apache-2.0 provider collection. Root modules represent concepts and directories represent subsystems. Some inherited adapters retain functionality beyond the main text-chat surface and should be reviewed individually.
+Continue with the [API reference](API.md), [usage guide](USAGE.md), or [reliability review](RELIABILITY.md).

@@ -1,23 +1,32 @@
-# HTTP server
+# Local HTTP server
 
-`devsllm-serve` and `devsllm serve` expose a subset of the OpenAI chat API using Python's `http.server`.
+The built-in server exposes a **subset** of the OpenAI chat API and a small dashboard. It uses Python's `http.server`; no separate web framework is required.
+
+> **Security first:** The server has no authentication or TLS. Keep it on your own machine unless you protect it with an authenticated TLS reverse proxy, network restrictions, and appropriate rate/resource limits. The default address is `127.0.0.1`.
+
+## Step 1: Start the server
+
+Activate the environment where you installed DevsLLM, then run:
 
 ```bash
-devsllm-serve --host 127.0.0.1 --port 8099 --attempts 5 --timeout 25
+devsllm serve --port 8099
 ```
 
-The default bind address is `127.0.0.1`. **There is no authentication or TLS.** Do not expose the server to untrusted users or networks. A remote deployment requires an authenticated TLS reverse proxy, network restrictions and suitable rate/resource limits. Set `--host 0.0.0.0` only when the deployment is protected. No cross-origin browser policy is enabled by default.
+You can also run `devsllm-serve --port 8099`. Leave this terminal open while using the server.
 
-## Endpoints
+## Step 2: Open the dashboard
 
-| Method | Route | Meaning |
-|---|---|---|
-| GET | `/` | Dashboard |
-| GET | `/health` | Version and configuration-eligible provider/model counts; not an upstream health check |
-| GET | `/v1/models` | Declared IDs for providers eligible under server settings |
-| POST | `/v1/chat/completions` | Non-streaming chat or SSE stream |
+Open the following address in your browser:
 
-`/models` and `/chat/completions` are aliases. The server's default client excludes providers marked for authentication or policy opt-in. Model lists are cached and may be stale. A provider's presence does not establish availability.
+```text
+http://127.0.0.1:8099/
+```
+
+The dashboard shows configuration-eligible provider counts and provides a small chat interface. Eligibility is **not** a live provider health check.
+
+## Step 3: Send a request
+
+Open a **second terminal**. The following example uses POSIX shell syntax:
 
 ```bash
 curl http://127.0.0.1:8099/v1/chat/completions \
@@ -25,34 +34,60 @@ curl http://127.0.0.1:8099/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-Use a JSON object, a non-empty list of message objects, and a boolean `stream`; the body limit is 1 MiB. Supported forwarded fields are `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `stop`, `presence_penalty`, `frequency_penalty`, `seed`, `tools`, `tool_choice`, and `response_format`. Unknown fields are ignored. Actual functionality varies across adapters; this is not the complete OpenAI API. Provider response fields are retained when the adapter provides serializable response objects.
+This sends a real prompt to a third-party provider. The response is JSON if a provider succeeds. If all candidates fail, the server returns an error with the provider failure trail.
 
-For `stream: true`, the server opens the upstream stream before sending HTTP headers. Failure before the first content/tool-call chunk yields HTTP 503; after headers have been sent, a stream error is emitted as an SSE error frame. Normal completion ends with `data: [DONE]`. Mid-stream timeouts and failover are not provided. Tool-stream support depends on the provider.
+## Step 4: Stop the server
+
+Return to the terminal running the server and press `Ctrl+C`.
+
+## Endpoints
+
+| Method | Route | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/` | Dashboard |
+| `GET` | `/health` | Service version and configuration-eligible provider/model counts |
+| `GET` | `/v1/models` | Declared model IDs for eligible providers |
+| `POST` | `/v1/chat/completions` | Chat completions, including SSE streaming |
+
+`/models` and `/chat/completions` are aliases. Model lists are cached and can be stale. The server's default client excludes auth- and policy-gated providers; a listed provider is not guaranteed to work.
+
+## Request and response details
+
+Send a JSON object with a non-empty `messages` array. If provided, `stream` must be a boolean. Set `Content-Type: application/json`; the request body limit is 1 MiB.
+
+Forwarded fields include `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `stop`, `presence_penalty`, `frequency_penalty`, `seed`, `tools`, `tool_choice`, and `response_format`. Unknown fields are ignored. Adapter support varies, and the server does not implement every OpenAI endpoint or feature. Available provider response fields are retained when serializable.
+
+For `stream: true`, failure before the first content/tool-call chunk yields HTTP 503. After headers are sent, a streaming error is emitted as an SSE error frame. Normal completion ends with `data: [DONE]`. Mid-stream timeouts and failover are not provided.
 
 | Status | Meaning |
-|---|---|
-| 400 | Invalid body, type, size, or missing messages |
-| 404 | Unknown route |
-| 503 | No provider succeeded; the body includes a failure trail |
-| 500 | Unexpected server error |
+| :--- | :--- |
+| `400` | Invalid body, type, size, or missing messages |
+| `404` | Unknown route |
+| `503` | No provider succeeded; the body includes a failure trail |
+| `500` | Unexpected server error |
 
-Example SDK configuration, if the separately installed SDK is available:
+## Optional: Connect an OpenAI SDK
+
+If you have separately installed the OpenAI Python SDK, point it at the local server:
 
 ```python
 from openai import OpenAI
+
 client = OpenAI(base_url="http://127.0.0.1:8099/v1", api_key="unused")
 reply = client.chat.completions.create(
-    model="auto", messages=[{"role": "user", "content": "Hello"}]
+    model="auto",
+    messages=[{"role": "user", "content": "Hello"}],
 )
 print(reply.choices[0].message.content)
 ```
 
-The SDK key here does **not** authenticate the DevsLLM server. The built-in CLI/server currently do not provide per-provider key configuration. Integrate `Client` in your own protected application if you need that functionality.
+The SDK key above does **not** authenticate the DevsLLM server. The built-in CLI/server do not currently provide per-provider key configuration. For that, use `Client` in your own protected application.
 
-For Python embedding:
+## Deployment and privacy
 
-```python
-from devsllm.api import DevsLLMServer
-server = DevsLLMServer(host="127.0.0.1", port=8099)
-server.serve_forever()
-```
+- The default bind address is loopback. Use `--host 0.0.0.0` only in a protected deployment.
+- Cross-origin browser access is not enabled by default.
+- Prompts go to third-party providers; failover may send a prompt to more than one provider.
+- The built-in server is a convenience interface, not a hardened production gateway.
+
+See the [reliability review](RELIABILITY.md) and [troubleshooting guide](TROUBLESHOOTING.md) before deployment.

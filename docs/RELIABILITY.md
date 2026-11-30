@@ -4,7 +4,7 @@
 
 This review covers the root-layout restructuring, the core request path, packaging, server, catalogue, selected provider/network code, and a static inventory/syntax scan across Python files. **It is not a completed behavioral audit of every provider or transport.** The inherited adapters have many provider-specific protocols and dependencies; static inspection cannot establish that they currently work.
 
-At the requester's direction, the modified project was not run through tests, live provider calls, or a package-install/build verification. Previously passing tests on the original checkout do not validate the changed code. Do not treat this version as production-ready until it has been independently tested in the intended environments.
+The project owner reports recent testing; the results and coverage were not provided here. Tests and live provider calls were not rerun for this documentation update. Validate the specific version and deployment environment before production use.
 
 ## Changes in this restructuring
 

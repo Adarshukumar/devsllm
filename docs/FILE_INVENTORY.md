@@ -4,12 +4,12 @@ Automatically generated static inventory of the current project tree. Python ent
 
 | File | Lines | Top-level definitions |
 |---|---:|---|
-| `.gitignore` | 16 | Documentation/configuration |
-| `CHANGELOG.md` | 66 | Documentation/configuration |
-| `CONTRIBUTING.md` | 82 | Documentation/configuration |
-| `LICENSE` | 29 | Documentation/configuration |
-| `LICENSE-APACHE-2.0.txt` | 202 | Documentation/configuration |
-| `README.md` | 190 | Documentation/configuration |
+| `.gitignore` | 16 | Documentation, configuration or design asset |
+| `CHANGELOG.md` | 66 | Documentation, configuration or design asset |
+| `CONTRIBUTING.md` | 82 | Documentation, configuration or design asset |
+| `LICENSE` | 29 | Documentation, configuration or design asset |
+| `LICENSE-APACHE-2.0.txt` | 202 | Documentation, configuration or design asset |
+| `README.md` | 274 | Documentation, configuration or design asset |
 | `devsllm/__init__.py` | 48 | Imports/constants or package marker |
 | `devsllm/api/__init__.py` | 427 | `_QuietServer`, `_now`, `_completion`, `_delta`, `make_handler`, `DevsLLMServer`, `serve`, `main` |
 | `devsllm/catalog.py` | 107 | `_provider_classes`, `Catalog`, `providers_with_models` |
@@ -68,7 +68,7 @@ Automatically generated static inventory of the current project tree. Python ent
 | `devsllm/providers/Auth/uncensoredchat.py` | 351 | `Completions`, `Chat`, `UncensoredChat` |
 | `devsllm/providers/Auth/upstage.py` | 475 | `Completions`, `Chat`, `Upstage` |
 | `devsllm/providers/Auth/zenmux.py` | 385 | `Completions`, `Chat`, `Zenmux` |
-| `devsllm/providers/README.md` | 51 | Documentation/configuration |
+| `devsllm/providers/README.md` | 51 | Documentation, configuration or design asset |
 | `devsllm/providers/__init__.py` | 146 | Imports/constants or package marker |
 | `devsllm/providers/ai4chat.py` | 1147 | `Completions`, `Chat`, `AI4Chat` |
 | `devsllm/providers/aiforg.py` | 325 | `_SSEParser`, `Completions`, `Chat`, `AIForg` |
@@ -102,21 +102,25 @@ Automatically generated static inventory of the current project tree. Python ent
 | `devsllm/streams.py` | 1518 | `_compile_regexes`, `_process_chunk`, `_decode_byte_stream`, `_decode_byte_stream_async`, `_sanitize_stream_sync`, `_sanitize_stream_async`, `sanitize_stream`, `sanitize_stream`, … |
 | `devsllm/toolkit.py` | 113 | `timeIt`, `retry` |
 | `devsllm/version.py` | 2 | Imports/constants or package marker |
-| `docs/API.md` | 166 | Documentation/configuration |
-| `docs/ARCHITECTURE.md` | 187 | Documentation/configuration |
-| `docs/CLI.md` | 147 | Documentation/configuration |
-| `docs/DESIGN.md` | 140 | Documentation/configuration |
-| `docs/PROVIDERS.md` | 156 | Documentation/configuration |
-| `docs/README.md` | 78 | Documentation/configuration |
-| `docs/RECIPES.md` | 255 | Documentation/configuration |
-| `docs/RELIABILITY.md` | 36 | Documentation/configuration |
-| `docs/SERVER.md` | 58 | Documentation/configuration |
-| `docs/TESTING.md` | 98 | Documentation/configuration |
-| `docs/TROUBLESHOOTING.md` | 152 | Documentation/configuration |
+| `docs/API.md` | 166 | Documentation, configuration or design asset |
+| `docs/ARCHITECTURE.md` | 134 | Documentation, configuration or design asset |
+| `docs/CLI.md` | 147 | Documentation, configuration or design asset |
+| `docs/DESIGN.md` | 135 | Documentation, configuration or design asset |
+| `docs/GETTING_STARTED.md` | 134 | Documentation, configuration or design asset |
+| `docs/PROVIDERS.md` | 156 | Documentation, configuration or design asset |
+| `docs/README.md` | 37 | Documentation, configuration or design asset |
+| `docs/RECIPES.md` | 255 | Documentation, configuration or design asset |
+| `docs/RELIABILITY.md` | 36 | Documentation, configuration or design asset |
+| `docs/SERVER.md` | 93 | Documentation, configuration or design asset |
+| `docs/TESTING.md` | 98 | Documentation, configuration or design asset |
+| `docs/TROUBLESHOOTING.md` | 152 | Documentation, configuration or design asset |
+| `docs/USAGE.md` | 170 | Documentation, configuration or design asset |
+| `docs/assets/devsllm-banner.svg` | 14 | Documentation, configuration or design asset |
+| `docs/stylesheets/extra.css` | 88 | Documentation, configuration or design asset |
 | `examples/quickstart.py` | 40 | Imports/constants or package marker |
 | `examples/serve_and_query.py` | 76 | `post`, `main` |
-| `mkdocs.yml` | 37 | Documentation/configuration |
-| `pyproject.toml` | 61 | Documentation/configuration |
+| `mkdocs.yml` | 58 | Documentation, configuration or design asset |
+| `pyproject.toml` | 61 | Documentation, configuration or design asset |
 | `tests/__init__.py` | 0 | Imports/constants or package marker |
 | `tests/test_api.py` | 115 | `server`, `_get`, `_post`, `test_health`, `test_model_list_is_openai_shaped`, `test_chat_completion`, `test_chat_requires_messages`, `test_streaming_sse`, … |
 | `tests/test_cli.py` | 56 | `test_version_command`, `test_no_command_prints_help`, `test_parser_defaults`, `test_empty_prompt_is_a_usage_error`, `test_ask_streams_from_a_fake_client`, `_StubCompletions`, `_StubClient` |

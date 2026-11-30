@@ -127,14 +127,9 @@ by overriding `_plan` — which is a supported extension point, not a workaround
 
 ---
 
-## D9 — Naming
+## D9 — Naming and structure
 
-Renamed outright: package `devsllm`, modules named after concepts (`client`, `catalog`,
-`core`, `errors`, `streams`, `toolkit`, `helpers`, `prompts`, `discovery`), directories
-named after subsystems (`providers`, `identity`, `net`, `api`). The user-agent
-generator is `AgentSmith` (file `identity/smith.py`). Environment variables use the
-`DEVSLLM_` prefix.
-
-Nothing in the tree is named after the upstream project it was rebuilt from, and no
-identifier is a leftover: the provider adapters are the only Apache-2.0-derived code,
-and they keep their protocol-specific names because those *are* the protocol.
+The package is called `devsllm`. Root modules describe core concepts such as the
+client, catalogue, errors, streams, and discovery. Directories group provider
+adapters, transport, identity, and the HTTP API. The user-agent generator is
+`AgentSmith`, and project-specific environment variables use the `DEVSLLM_` prefix.
