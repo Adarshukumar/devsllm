@@ -151,10 +151,10 @@ def cmd_providers(args: argparse.Namespace) -> int:
         return 0
     width = max(len(r["provider"]) for r in rows) if rows else 10
     for row in rows:
-        flag = "ready" if row.get("routable") else "needs key"
+        flag = "eligible" if row.get("routable") else "excluded/opt-in"
         print(f"{row['provider']:<{width}}  {flag}")
     ready = sum(1 for r in rows if r.get("routable"))
-    print(f"\n{ready}/{len(rows)} providers ready")
+    print(f"\n{ready}/{len(rows)} providers eligible (not a live health check)")
     return 0
 
 
@@ -225,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     providers.set_defaults(func=cmd_providers)
 
     serve_p = sub.add_parser("serve", help="run the OpenAI-compatible HTTP server")
-    serve_p.add_argument("--host", default="0.0.0.0")
+    serve_p.add_argument("--host", default="127.0.0.1")
     serve_p.add_argument("--port", type=int, default=8099)
     serve_p.add_argument("-a", "--attempts", type=int, default=5)
     serve_p.add_argument("--timeout", type=float, default=25.0)

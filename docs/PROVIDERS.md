@@ -1,14 +1,13 @@
 # Providers
 
-38 text providers, two groups: **key-free** (routable out of the box) and
-**key-gated** (`required_auth = True`, skipped by default).
+38 provider adapters. `required_auth` is an opt-in policy flag, not a live readiness check or necessarily a key requirement. Liquid now requires the caller's own session cookie; OllamaSwarm is opt-in because it can send prompts over HTTP to third-party nodes. Counts below are the original catalogue snapshot, not live results.
 
 Numbers are declared model ids. They describe what a provider *claims*, not a
 promise about uptime.
 
 ---
 
-## Key-free — 24 providers, 160 model ids
+## Original key-free catalogue snapshot (some entries are now opt-in)
 
 | provider | models | transport | notes |
 |---|--:|---|---|
@@ -24,11 +23,11 @@ promise about uptime.
 | GptFree | 1 | HTTP JSON | single model |
 | IBM | 3 | HTTP JSON | Granite family |
 | K2Think | 1 | HTTP JSON | reasoning model |
-| Liquid | 25 | HTTP JSON | largest key-free list |
+| Liquid | 25 | HTTP JSON | now gated: requires your own `DEVSLLM_LIQUID_COOKIE` |
 | Miklium | 5 | HTTP JSON | small pool |
 | Netwrck | 3 | HTTP JSON | character-oriented |
 | NoteGPT | 4 | HTTP JSON | note/summary oriented |
-| OllamaSwarm | 1 | swarm discovery | picks one host from a public swarm |
+| OllamaSwarm | 1 | swarm discovery | now gated: can send prompts to third-party hosts over plaintext HTTP |
 | PiAI | 1 | CDP browser | needs `agent-browser` |
 | RewindAI | 12 | HTTP JSON | multi-model router |
 | Toolbaz | 17 | HTTP JSON | broad list, popular fallback |
@@ -37,7 +36,7 @@ promise about uptime.
 | WiseCat | 1 | HTTP JSON | single model |
 | Zai | 1 | HTTP JSON | GLM family |
 
-## Key-gated — 14 providers, 349 model ids
+## Original key-gated catalogue snapshot
 
 | provider | models | key variable (typical) |
 |---|--:|---|
@@ -56,13 +55,13 @@ promise about uptime.
 | Upstage | 3 | `UPSTAGE_API_KEY` |
 | Zenmux | 1 | `ZENMUX_API_KEY` |
 
-Some are gated for policy reasons rather than because a key is strictly required —
+Liquid and OllamaSwarm are now also gated; the tables above are historical counts. Some are gated for policy reasons rather than because a key is strictly required —
 the flag is `required_auth`, and it is the only thing `Client` looks at.
 
 ```python
 from devsllm import Client
 
-client = Client(drop_auth_providers=False, api_key=None)   # keys from the environment
+client = Client(drop_auth_providers=False, api_keys={"OpenRouter": "YOUR_KEY"})
 ```
 
 ```bash
@@ -113,6 +112,8 @@ def create(self, *, model, messages, stream=False, **kwargs):
 
 Hard rules the client depends on:
 
+The inherited provider collection has not been fully verified against these rules. Treat this as a contract for future work, not a guarantee.
+
 1. **Raise, don't mangle.** If the upstream is broken, raise. Returning
    `"I encountered an error"` as content looks like a successful completion.
 2. **Stream truthfully.** Do not emit an empty skeleton and then give up.
@@ -125,11 +126,11 @@ Hard rules the client depends on:
 
 ## Adding a provider
 
-1. Create `src/devsllm/providers/yours.py`.
+1. Create `devsllm/providers/yours.py`.
 2. Subclass `OpenAICompatibleProvider` (see `providers/base.py`); set
    `AVAILABLE_MODELS` (list, or a `property` when computed).
 3. Implement the wire call and return `ChatCompletion` / `ChatCompletionChunk`.
-4. Export it from `src/devsllm/providers/__init__.py`.
+4. Export it from `devsllm/providers/__init__.py`.
 5. Add an offline test that injects it into `Client._registry` (see
    [`TESTING.md`](TESTING.md)).
 

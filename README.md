@@ -1,326 +1,189 @@
 # DevsLLM
 
-> **38 text providers. One interface. Honest failover.**
-> Maintained by [Adarshukumar](https://github.com/Adarshukumar/).
-> `pip install -e .` → `devsllm ask "hello"` → an answer, from whichever provider actually works.
+DevsLLM is a Python library, command-line tool and small HTTP server that routes text-chat requests to third-party provider adapters through an OpenAI-shaped interface. It can try another provider when an attempt fails or returns an empty response.
 
-DevsLLM is a Python library that puts every free / key-gated chat provider behind a
-single OpenAI-shaped call, then does the boring, failure-prone work for you:
-picking one, detecting the empty response you *thought* was an answer, timing out
-the provider that hangs, and quietly moving on to the next candidate.
+**Reliability note:** third-party endpoints, model IDs, browser requirements, credentials and rate limits can change. A listed provider is a routing candidate, not a verified working service. This project does not guarantee that every provider works or that every OpenAI feature is supported. See [reliability and limitations](#reliability-and-limitations).
 
-**Text only, by design.** No image models, no speech, no AI-search wrapper — the
-surface is `chat.completions`, the catalogue, the CLI and the HTTP server.
+## Requirements
 
-```python
-from devsllm import Client
+- Python 3.10 or newer and pip.
+- Internet access for actual provider calls.
+- Some providers require their own API key; browser-backed providers may require a browser or the optional `agent-browser` CLI.
+- Windows, macOS or Linux: browser and optional native dependency availability can differ by platform.
 
-client = Client()                                    # 24 providers ready, no keys needed
-print(client.ask("Reply with exactly: DEVS OK"))      # DEVS OK
-```
+## Installation
 
----
-
-## Contents
-
-| | |
-|---|---|
-| **1** | [Why this exists](#1-why-this-exists) |
-| **2** | [Install](#2-install) |
-| **3** | [Quickstart](#3-quickstart) |
-| **4** | [The three layers](#4-the-three-layers) |
-| **5** | [Failover that tells the truth](#5-failover-that-tells-the-truth) |
-| **6** | [CLI](#6-cli) |
-| **7** | [HTTP server](#7-http-server) |
-| **8** | [Provider catalogue](#8-provider-catalogue) |
-| **9** | [Repository layout](#9-repository-layout) |
-| **10** | [Documentation](#10-documentation) |
-| **11** | [Limits & honesty](#11-limits--honesty) |
-
----
-
-## 1. Why this exists
-
-Free LLM endpoints are unreliable in a very specific way: they *succeed* and return
-nothing. An HTTP 200 with an empty `content`, a stream that opens and never emits a
-token, a page that answers in HTML, a provider that hangs for two minutes because a
-browser session never came up.
-
-A naive wrapper fails in the same place every time. DevsLLM is built around the
-opposite assumption:
-
-| failure mode | what most wrappers do | what DevsLLM does |
-|---|---|---|
-| provider raises | crash | fail over, record the trail |
-| provider returns `""` | hand you the empty string | treat as failure, fail over |
-| provider hangs | freeze for minutes | hard per-attempt deadline, fail over |
-| stream dies before first token | yield an empty generator | fail over before returning the generator |
-| same broken provider every call | hit it again | demote it for the rest of the session |
-
-Everything else — the 38 provider adapters, the model catalogue, the CLI, the
-OpenAI-compatible server — exists to make that behaviour usable.
-
----
-
-## 2. Install
+Extract the supplied project archive, open a terminal in the extracted `devsllm-project` directory, then create and activate a virtual environment. These changes are local until you commit and push them; cloning the GitHub repository will not include them until then.
 
 ```bash
-cd devsllm
-python -m pip install -e .            # library + `devsllm` and `devsllm-serve`
-python -m pip install -e ".[dev]"     # + pytest
+cd devsllm-project
+python -m venv .venv
+# macOS / Linux:
+source .venv/bin/activate
+# Windows PowerShell instead: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e .
 ```
 
-Python **3.10+**. Nothing else is required to chat: the HTTP server is stdlib-only
-(`http.server`), no FastAPI, no uvicorn, no Node.
+A normal non-editable local installation is `python -m pip install .`. The package is the top-level `devsllm/` directory; there is no `src/` layout. After changing from an older checkout, reinstall in your environment with `python -m pip install -e .`.
 
-Verify:
+Optional components:
 
 ```bash
-devsllm version                 # devsllm 1.0.0
-devsllm providers               # 24/38 providers ready
-devsllm ask "Reply with exactly: DEVS OK"
+python -m pip install -e '.[impersonate]'  # optional primp TLS/HTTP fingerprinting
+python -m pip install -e '.[dev]'          # development tools, including pytest
+npm install -g agent-browser               # only for adapters that need it
+python -m pip install -e '.[docs]'          # optional documentation tooling
 ```
 
----
+The optional `primp` backend can fall back to a standard-library transport when it is absent, but that fallback is not equivalent to a browser TLS fingerprint and may be blocked by some upstreams. Some browser adapters support Chrome or Lightpanda through `DEVSLLM_BROWSER_ENGINE`; see [provider notes](docs/PROVIDERS.md).
 
-## 3. Quickstart
+The following commands are useful after installation. They are **instructions**, not a claim that a live provider has been verified:
 
-### One-shot
-
-```python
-from devsllm import Client
-
-client = Client()                       # attempts=5, timeout=25s per attempt
-print(client.ask("one word: ocean"))
+```bash
+devsllm version
+devsllm providers
+devsllm models
+# This sends a real prompt to a third-party service:
+devsllm ask "Say hello"
 ```
 
-### OpenAI shape
-
-```python
-reply = client.chat.completions.create(
-    model="auto",
-    messages=[
-        {"role": "system", "content": "be terse"},
-        {"role": "user", "content": "define entropy"},
-    ],
-    max_tokens=120,
-    temperature=0.2,
-)
-print(reply.choices[0].message.content, reply.model)
-```
-
-### Streaming
-
-```python
-for chunk in client.chat.completions.create(
-    model="auto", stream=True,
-    messages=[{"role": "user", "content": "count 1 to 3"}],
-):
-    print(chunk.choices[0].delta.content or "", end="")
-```
-
-### Pinning, excluding, discovering
-
-```python
-client.chat.completions.create(model="Venice/deepseek-v4-flash", messages=[...])  # pinned
-client.chat.completions.create(model="auto", provider="IBM", messages=[...])      # override
-client.chat.completions.create(model="auto", exclude=["PiAI"], messages=[...])    # shrink pool
-
-client.available()   # ['AIForg', 'AllenAI', ...]        routable right now
-client.models()      # {'Gemini': ['gemini-3.6-flash', ...], ...}   509 ids
-client.inventory()   # [{'provider', 'routable', 'requires_key', 'models'}, ...]
-```
-
----
-
-## 4. The three layers
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│  surfaces       devsllm (CLI)      devsllm-serve (HTTP + dashboard)    │
-├──────────────────────────────────────────────────────────────────────┤
-│  client         Client → _plan()  →  candidates  →  failover loop     │
-│                 scoreboard · deadline · stream gate                   │
-├──────────────────────────────────────────────────────────────────────┤
-│  providers      38 adapters, one shape (chat.completions.create)      │
-│                 providers/Auth/* = key-gated                          │
-├──────────────────────────────────────────────────────────────────────┤
-│  support        catalog · core · errors · streams · toolkit · net      │
-│                 identity (AgentSmith UA/fingerprints)                 │
-└──────────────────────────────────────────────────────────────────────┘
-```
-
-Each layer is replaceable: use `Client` and ignore the rest, or import a single
-provider class and drive it directly. Deep dive → [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-
----
-
-## 5. Failover that tells the truth
+## Python usage
 
 ```python
 from devsllm import Client, NoProviderAvailable
 
+client = Client(attempts=3, timeout=25)
 try:
-    Client(attempts=2).ask("hi")
+    print(client.ask("Explain Python in one sentence."))
 except NoProviderAvailable as exc:
-    print(exc)          # PiAI: FailedToGenerateResponseError: ...; DeepInfra: OSError: ...
-    print(exc.trail)    # ['PiAI: ...', 'DeepInfra: ...']  one line per attempt
+    print("No candidate succeeded:", exc)
+    for attempt in exc.trail:
+        print("  ", attempt)
 ```
 
-Four properties, each covered by a test in this repo:
-
-1. **Empty is failure.** A completion with no text is never returned.
-2. **Deadlines are real.** Each attempt runs against `timeout` (default 25 s); the
-   abandoned worker is a daemon thread, so it cannot block interpreter exit.
-3. **Streams open honestly.** Role-only opener chunks are skipped; a stream must
-   produce real content before the generator is handed back.
-4. **Failures are remembered.** A provider that just failed ranks last on your next
-   call — later calls get faster, not slower.
-
----
-
-## 6. CLI
-
-```bash
-devsllm ask "why is the sky blue"             # single shot
-devsllm ask --stream "count to 5"             # tokens as they arrive
-devsllm ask -m Gemini/gemini-3.6-flash "hi"   # pin provider/model
-devsllm ask --json "hi"                       # raw response object
-devsllm chat                                  # multi-turn REPL
-devsllm models                                # every model id, grouped by provider
-devsllm providers                             # ready / needs-key inventory
-devsllm serve --port 8099                     # HTTP server
-devsllm version
-```
-
-Common flags: `-m/--model`, `-a/--attempts` (5), `--timeout` (25 s),
-`--debug`, `--all-providers`. Full reference → [`docs/CLI.md`](docs/CLI.md).
-
----
-
-## 7. HTTP server
-
-```bash
-devsllm-serve --port 8099        # or: devsllm serve --port 8099
-```
-
-| route | purpose |
-|---|---|
-| `GET /` | live dashboard — provider count, model count, streaming playground |
-| `GET /health` | `{"status","version","providers_ready","providers_total","models"}` |
-| `GET /v1/models` | OpenAI model list, ids are `Provider/model` |
-| `POST /v1/chat/completions` | OpenAI chat completion; `"stream": true` → SSE |
+OpenAI-shaped chat:
 
 ```python
-from openai import OpenAI
-
-oa = OpenAI(base_url="http://127.0.0.1:8099/v1", api_key="unused")
-print(oa.chat.completions.create(
-    model="auto", messages=[{"role": "user", "content": "hi"}]
-).choices[0].message.content)
+response = client.chat.completions.create(
+    model="auto",
+    messages=[
+        {"role": "system", "content": "Be concise."},
+        {"role": "user", "content": "What is an API?"},
+    ],
+    max_tokens=100,
+)
+print(response.choices[0].message.content)
+print("Reported model:", response.model)
 ```
 
-Details, wire formats and deployment notes → [`docs/SERVER.md`](docs/SERVER.md).
+Streaming:
 
----
-
-## 8. Provider catalogue
-
-**24 ready without a key** (numbers = declared model ids, 160 total):
-
-| provider | models | provider | models | provider | models |
-|---|--:|---|--:|---|--:|
-| AIForg | 1 | AkashGPT | 2 | AllenAI | 22 |
-| AskMeAI | 1 | ChatBotChatApp | 6 | ChatGPT | 10 |
-| ChatJimmy | 1 | DeepInfra | 4 | Gemini | 10 |
-| GptFree | 1 | IBM | 3 | K2Think | 1 |
-| Liquid | 25 | Miklium | 5 | Netwrck | 3 |
-| NoteGPT | 4 | OllamaSwarm | 1 | PiAI | 1 |
-| RewindAI | 12 | Toolbaz | 17 | TypliAI | 22 |
-| Venice | 6 | WiseCat | 1 | Zai | 1 |
-
-**14 key-gated** (349 more ids), off by default:
-AI4Chat · Cerebras · DeepAI · Groq · HuggingFace · Nvidia · OpenRouter ·
-Sambanova · TextPollinations · TogetherAI · TwoAI · UncensoredChat · Upstage · Zenmux
-
-Enable with `Client(drop_auth_providers=False)` (CLI: `--all-providers`).
-Per-provider notes and the add-a-provider recipe → [`docs/PROVIDERS.md`](docs/PROVIDERS.md).
-
----
-
-## 9. Repository layout
-
-```
-devsllm/
-├── src/devsllm/
-│   ├── client.py        Client · chat.completions · planning · failover · deadlines
-│   ├── catalog.py       model catalogue + fuzzy model lookup
-│   ├── core.py          provider base classes and shared response types
-│   ├── errors.py        exception hierarchy
-│   ├── streams.py       streaming sanitation/parsing helpers
-│   ├── toolkit.py       shared utilities (printing, tokens, timing)
-│   ├── helpers.py       generic helpers
-│   ├── prompts.py       prompt templates
-│   ├── discovery.py     live model discovery
-│   ├── cli.py           `devsllm`
-│   ├── api/             `devsllm-serve` — OpenAI-compatible HTTP + dashboard
-│   ├── providers/       38 adapters (+ Auth/ key-gated, README.md)
-│   ├── identity/        AgentSmith — user-agent / fingerprint generation
-│   └── net/             HTTP transport, proxies, CDP/stealth backends
-├── docs/                deep documentation (index: docs/README.md)
-│   ├── README.md · ARCHITECTURE.md · API.md · PROVIDERS.md
-│   ├── CLI.md · SERVER.md · RECIPES.md
-│   └── DESIGN.md · TESTING.md · TROUBLESHOOTING.md
-├── examples/            quickstart.py, serve_and_query.py
-├── tests/               30 offline tests
-├── pyproject.toml · mkdocs.yml
-├── CHANGELOG.md · CONTRIBUTING.md · LICENSE
-└── README.md
+```python
+for chunk in client.chat.completions.create(
+    model="auto",
+    messages=[{"role": "user", "content": "Count to three."}],
+    stream=True,
+):
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+print()
 ```
 
----
+The client can fail over before the first text or tool-call chunk. Once a stream has begun, later errors propagate to the caller; the attempt timeout does not cover the rest of the stream. Provider capabilities vary, so tool calling, structured output, sampling options and conversation behavior are not guaranteed for every adapter.
 
-## 10. Documentation
+## Routing, credentials and privacy
 
-| file | what you get |
-|---|---|
-| [`docs/README.md`](docs/README.md) | docs index — what to read for which goal, plus reading paths |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | layer-by-layer internals, request lifecycle, failover state machine, extension points |
-| [`docs/API.md`](docs/API.md) | complete reference: `Client`, `Completions`, `Catalog`, errors, response objects |
-| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | catalogue, auth matrix, adding a provider, protocol quirks |
-| [`docs/CLI.md`](docs/CLI.md) | every command, flag, exit code, sample output |
-| [`docs/SERVER.md`](docs/SERVER.md) | endpoints, SSE framing, OpenAI SDK usage, deployment |
-| [`docs/DESIGN.md`](docs/DESIGN.md) | why text-only, why a scoreboard, why daemon threads, trade-offs |
-| [`docs/TESTING.md`](docs/TESTING.md) | how the offline suite fakes providers and what each test pins down |
-| [`docs/RECIPES.md`](docs/RECIPES.md) | 12 copy-paste patterns: resilient batches, pinning, streaming, health probes |
-| [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | symptom → cause → fix |
+- `model="auto"` ranks eligible providers and selects a declared model for each. `attempts` is the maximum number tried.
+- `model="Provider/model-id"` or `provider="Provider"` pins a provider. A pinned request has no provider failover. Exclusions and the authentication filter still apply.
+- Bare IDs use exact, substring and fuzzy matching. Fuzzy matching can choose a different ID; pin a full provider/model when the exact model matters.
+- `exclude=["PiAI"]` removes candidates. An unknown explicit `provider=` does not silently route elsewhere.
+- Auth- or policy-gated adapters are excluded by default. Set `drop_auth_providers=False` and supply credentials explicitly. Not every adapter reads environment variables itself.
+- `Liquid` now requires your own `DEVSLLM_LIQUID_COOKIE`. The original source contained a hard-coded session cookie; it was removed from the working tree. If it was a real session, its owner should revoke it; removing it here does not erase prior Git history.
+- `OllamaSwarm` is opt-in: its discovery can send prompts to third-party nodes over plaintext HTTP. Do not use it with private data.
 
----
+For a single explicitly pinned provider:
 
-## 11. Limits & honesty
+```python
+import os
+from devsllm import Client
 
-* **Key-gated providers stay off** unless you opt in and supply a key — 14 of 38.
-* **Browser-driven providers** (AkashGPT, PiAI, DeepInfra, some key-gated ones)
-  need the optional `agent-browser` CLI; without it they fail over cleanly instead
-  of being pretend-capable.
-* **Pinning disables failover by design** — `model="Gemini/x"` means *that*
-  provider, and if it's down the call fails with a trail.
-* **Provider behaviour changes without notice.** These are third-party endpoints;
-  the catalogue is what providers *declare*, not a guarantee of live availability.
-* **No media, no search, no agents.** If you need those, they belong in another
-  package; this one stays small enough to audit.
+client = Client(drop_auth_providers=False, api_key=os.environ["OPENROUTER_API_KEY"])
+response = client.chat.completions.create(
+    provider="OpenRouter", model="your-model-id",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+```
 
----
+For routing across several key-gated providers, configure keys by provider name so one vendor's credential is not sent to another:
 
-## Author
+```python
+import os
+from devsllm import Client
 
-**Adarshukumar** — <https://github.com/Adarshukumar/>
+client = Client(
+    drop_auth_providers=False,
+    api_keys={"OpenRouter": os.environ["OPENROUTER_API_KEY"],
+              "Cerebras": os.environ["CEREBRAS_API_KEY"]},
+)
+```
 
-Issues, provider fixes and pull requests are welcome; see
-[`CONTRIBUTING.md`](CONTRIBUTING.md) for scope and style.
+The generic `api_key=` is used only for an explicitly pinned provider; it is not forwarded during automatic multi-provider routing. `api_keys` takes precedence. Credentials should not be committed. A configured `proxies` dictionary is passed only to adapters that explicitly accept it; unsupported adapters fail rather than silently bypass the proxy. Individual adapter support must still be evaluated before relying on a proxy for security.
+
+**Prompts and conversation history are sent to the chosen third-party provider.** With automatic failover, more than one provider may receive the same request. Review provider terms and privacy policies before sending sensitive data. Tool outputs and credentials should also be treated as sensitive.
+
+## CLI and HTTP server
+
+```bash
+devsllm ask --stream "Hello"
+devsllm chat
+devsllm providers --json
+devsllm serve --port 8099
+# or: devsllm-serve --port 8099
+```
+
+The server binds to `127.0.0.1:8099` by default. Endpoints are `/health`, `/v1/models`, and `/v1/chat/completions`; `/` serves a small dashboard. Requests to chat must use `Content-Type: application/json` and a body of at most 1 MiB.
+
+```bash
+curl http://127.0.0.1:8099/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+**The server has no authentication or TLS.** Do not expose it to an untrusted network. If remote access is necessary, protect it with an authenticated TLS reverse proxy and appropriate rate/body limits. Cross-origin browser access is not enabled by default. Explicitly use `--host 0.0.0.0` only in a secured deployment.
+
+The HTTP interface supports a subset of OpenAI chat fields and attempts to preserve provider response fields. Different adapters may support different options; it is not a drop-in replacement for every OpenAI endpoint or SDK feature. See [server documentation](docs/SERVER.md).
+
+## Repository layout
+
+```text
+devsllm/                  # Python package at repository root
+  client.py               # routing, failover, timeouts and client API
+  catalog.py              # provider/model inventory
+  cli.py                  # command-line interface
+  api/                    # HTTP server and dashboard
+  providers/              # provider adapters and response types
+  net/                    # HTTP, proxy and browser transports
+  identity/               # client identity/fingerprint helpers
+  streams.py, discovery.py, core.py, ...
+docs/                     # architecture and usage documentation
+examples/                 # examples (make external requests when run)
+tests/                    # offline regression checks
+pyproject.toml            # dependencies and packaging
+```
+
+## Reliability and limitations
+
+- Provider availability is external and can change; no project can promise 100% success.
+- `available()` and `/health` report **configuration eligibility**, not a live health probe.
+- Each opening attempt has a caller-side timeout. Timed-out provider code cannot be killed and may continue running in a daemon thread. A per-client cap limits outstanding timed-out attempts; side effects and sockets can persist until the provider returns.
+- Provider instances are cached and shared by a client. Individual adapters and their upstream sessions are not all verified as thread-safe; use separate clients or external synchronization where necessary.
+- Model discovery may be stale; IDs, capabilities, token counts and completion metadata depend on each adapter. Some adapters emulate functionality or estimate usage.
+- Browser-backed adapters and third-party services can fail because of missing dependencies, network policy, rate limits, challenge pages or upstream changes.
+- The server lacks authentication, TLS, distributed rate limits and full OpenAI compatibility. It is a convenience server, not a hardened production gateway.
+- Offline tests cannot prove live provider availability. For this restructuring, tests and live requests were deliberately **not run**, as requested.
+
+For details, see [API](docs/API.md), [architecture](docs/ARCHITECTURE.md), [providers](docs/PROVIDERS.md), [CLI](docs/CLI.md), [server](docs/SERVER.md), [testing](docs/TESTING.md), [reliability review](docs/RELIABILITY.md), and [troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## License
 
-Apache-2.0. Provider adapters derive from the Apache-2.0 `llm4free` project and keep
-their original terms; the client, catalogue, CLI, server and documentation are
-Adarshukumar's own work.
+Apache-2.0. Provider adapters derive in part from the Apache-2.0 `llm4free` project; see [LICENSE](LICENSE).

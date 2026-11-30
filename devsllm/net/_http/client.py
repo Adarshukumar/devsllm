@@ -385,10 +385,17 @@ def _follow_redirect(spec: RequestSpec, next_url: str, status: int) -> RequestSp
         # strip content-type/body headers
         headers = Headers([(k, v) for k, v in headers.items() if k.lower() not in ("content-type", "content-length")])
 
-    # Rebuild spec for the new URL (cookie header recomputed by caller side).
-    p_url = next_url
-    merged = Headers([(k, v) for k, v in headers.items() if k.lower() != "cookie"])
-    return RequestSpec(method=method, url=p_url, headers=merged, body=body)
+    old, new = urlsplit(spec.url), urlsplit(next_url)
+    if old.scheme.lower() == "https" and new.scheme.lower() != "https":
+        raise ValueError("refusing an HTTPS-to-HTTP redirect")
+    def origin(parts: Any) -> tuple:
+        scheme = parts.scheme.lower()
+        return (scheme, (parts.hostname or "").lower(), parts.port or (443 if scheme == "https" else 80))
+    sensitive = {"cookie"}
+    if origin(old) != origin(new):
+        sensitive.update({"authorization", "proxy-authorization", "api-key", "x-api-key"})
+    merged = Headers([(k, v) for k, v in headers.items() if k.lower() not in sensitive])
+    return RequestSpec(method=method, url=next_url, headers=merged, body=body)
 
 
 class _StreamContext:

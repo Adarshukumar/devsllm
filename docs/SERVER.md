@@ -1,188 +1,58 @@
 # HTTP server
 
-`devsllm-serve` (or `devsllm serve`) exposes the client over an OpenAI-compatible
-HTTP API, plus a small dashboard. It is built on `http.server` — **no FastAPI, no
-uvicorn, no extra dependency.**
+`devsllm-serve` and `devsllm serve` expose a subset of the OpenAI chat API using Python's `http.server`.
 
 ```bash
-devsllm-serve --host 0.0.0.0 --port 8099 --attempts 5 --timeout 25
+devsllm-serve --host 127.0.0.1 --port 8099 --attempts 5 --timeout 25
 ```
 
-```console
-[devsllm] listening on http://0.0.0.0:8099  (24/38 providers ready)
-```
-
----
+The default bind address is `127.0.0.1`. **There is no authentication or TLS.** Do not expose the server to untrusted users or networks. A remote deployment requires an authenticated TLS reverse proxy, network restrictions and suitable rate/resource limits. Set `--host 0.0.0.0` only when the deployment is protected. No cross-origin browser policy is enabled by default.
 
 ## Endpoints
 
-| method | route | returns |
+| Method | Route | Meaning |
 |---|---|---|
-| `GET` | `/` | dashboard (HTML) |
-| `GET` | `/health` | `{"status","version","providers_ready","providers_total","models"}` |
-| `GET` | `/v1/models` | OpenAI model list; ids are `Provider/model` |
-| `POST` | `/v1/chat/completions` | OpenAI chat completion; `"stream": true` → SSE |
-| `OPTIONS` | any | CORS preflight (`204`) |
+| GET | `/` | Dashboard |
+| GET | `/health` | Version and configuration-eligible provider/model counts; not an upstream health check |
+| GET | `/v1/models` | Declared IDs for providers eligible under server settings |
+| POST | `/v1/chat/completions` | Non-streaming chat or SSE stream |
 
-Aliases without the `/v1` prefix also work (`/models`, `/chat/completions`).
-
----
-
-## `GET /health`
-
-```json
-{
-  "status": "ok",
-  "version": "1.0.0",
-  "providers_ready": 24,
-  "providers_total": 38,
-  "models": 509
-}
-```
-
-Cheap and cache-backed: the model count is resolved once per process.
-
----
-
-## `GET /v1/models`
-
-```json
-{
-  "object": "list",
-  "data": [
-    {"id": "AI4Chat/gpt-5.2", "object": "model", "created": 1796050271, "owned_by": "AI4Chat"}
-  ]
-}
-```
-
-509 entries across all providers the client knows about.
-
----
-
-## `POST /v1/chat/completions`
-
-Request (OpenAI shape):
-
-```json
-{
-  "model": "auto",
-  "messages": [{"role": "user", "content": "Reply with exactly: DEVS OK"}],
-  "max_tokens": 32,
-  "temperature": 0.2,
-  "stream": false
-}
-```
-
-Response:
-
-```json
-{
-  "id": "chatcmpl-708ab668e6b94e188cac8b56",
-  "object": "chat.completion",
-  "created": 1796048785,
-  "model": "toolbaz-v5",
-  "provider": "",
-  "choices": [
-    {"index": 0, "message": {"role": "assistant", "content": "DEVS OK"}, "finish_reason": "stop"}
-  ],
-  "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-}
-```
-
-Forwarded fields: `max_tokens`, `temperature`, `top_p`, `stop`, `presence_penalty`,
-`frequency_penalty`, `seed`. Unknown fields are ignored.
-
-`usage` is zeroed unless the provider reports real token counts — the server does not
-fabricate numbers.
-
-### Streaming
+`/models` and `/chat/completions` are aliases. The server's default client excludes providers marked for authentication or policy opt-in. Model lists are cached and may be stale. A provider's presence does not establish availability.
 
 ```bash
-curl -sN -X POST localhost:8099/v1/chat/completions \
-  -d '{"model":"auto","stream":true,"messages":[{"role":"user","content":"count 1 to 3"}]}'
+curl http://127.0.0.1:8099/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-```text
-data: {"id":"chatcmpl-stream","object":"chat.completion.chunk","model":"auto",
-       "choices":[{"index":0,"delta":{"content":"1, 2, 3","role":"assistant"},"finish_reason":null}]}
+Use a JSON object, a non-empty list of message objects, and a boolean `stream`; the body limit is 1 MiB. Supported forwarded fields are `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `stop`, `presence_penalty`, `frequency_penalty`, `seed`, `tools`, `tool_choice`, and `response_format`. Unknown fields are ignored. Actual functionality varies across adapters; this is not the complete OpenAI API. Provider response fields are retained when the adapter provides serializable response objects.
 
-data: [DONE]
-```
+For `stream: true`, the server opens the upstream stream before sending HTTP headers. Failure before the first content/tool-call chunk yields HTTP 503; after headers have been sent, a stream error is emitted as an SSE error frame. Normal completion ends with `data: [DONE]`. Mid-stream timeouts and failover are not provided. Tool-stream support depends on the provider.
 
-* `Content-Type: text/event-stream`, `Connection: close`, `X-Accel-Buffering: no`
-  (so nginx does not buffer the stream).
-* The first frame carries `delta.role = "assistant"`.
-* A failure mid-open emits an `{"error": {...}}` frame followed by `[DONE]`.
+| Status | Meaning |
+|---|---|
+| 400 | Invalid body, type, size, or missing messages |
+| 404 | Unknown route |
+| 503 | No provider succeeded; the body includes a failure trail |
+| 500 | Unexpected server error |
 
-### Errors
-
-| status | when |
-|---:|---|
-| `400` | `messages` missing |
-| `404` | unknown route |
-| `503` | `NoProviderAvailable` — body includes the per-provider `trail` |
-| `500` | unexpected exception (never a traceback) |
-
-```json
-{"error": {"message": "PiAI: ...; DeepInfra: ...", "trail": ["PiAI: ...", "DeepInfra: ..."]}}
-```
-
----
-
-## Dashboard
-
-`GET /` renders a single self-contained page (inline CSS/JS, no external assets):
-
-* live `providers_ready / providers_total` and model count from `/health`
-* a prompt box with streaming output rendered straight from the SSE frames
-* links to the JSON endpoints
-
-It works behind a proxy and inside a sandboxed iframe, because nothing is fetched
-from a CDN.
-
----
-
-## Using an OpenAI SDK
+Example SDK configuration, if the separately installed SDK is available:
 
 ```python
 from openai import OpenAI
-
-oa = OpenAI(base_url="http://127.0.0.1:8099/v1", api_key="unused")
-
-print(oa.chat.completions.create(
-    model="auto",
-    messages=[{"role": "user", "content": "hi"}],
-).choices[0].message.content)
+client = OpenAI(base_url="http://127.0.0.1:8099/v1", api_key="unused")
+reply = client.chat.completions.create(
+    model="auto", messages=[{"role": "user", "content": "Hello"}]
+)
+print(reply.choices[0].message.content)
 ```
 
-Any tool that speaks the OpenAI chat API — LangChain, LlamaIndex, Continue, custom
-scripts — can point at this server. Pinning still works: `model="Venice/deepseek-v4-flash"`.
+The SDK key here does **not** authenticate the DevsLLM server. The built-in CLI/server currently do not provide per-provider key configuration. Integrate `Client` in your own protected application if you need that functionality.
 
----
-
-## Running it from Python
+For Python embedding:
 
 ```python
-from devsllm.api import DevsLLMServer    # same class, scriptable
-
-srv = DevsLLMServer(host="127.0.0.1", port=0, attempts=3)   # port 0 = ephemeral
-print(srv.httpd.server_address)                             # ('127.0.0.1', 41234)
-srv.serve_forever()                                         # Ctrl-C to stop
+from devsllm.api import DevsLLMServer
+server = DevsLLMServer(host="127.0.0.1", port=8099)
+server.serve_forever()
 ```
-
-This is exactly how the server tests run — ephemeral port, fake provider registry.
-
----
-
-## Deployment notes
-
-* **Bind to `0.0.0.0`** in containers; the process prints nothing until a request
-  arrives, which is normal.
-* **Threads**: one per request, sharing one `Client`. The failure scoreboard is
-  therefore shared — a long-lived server gets faster after the first bad provider.
-* **Memory**: provider instances are cached per client; a handful of sessions total.
-* **Auth**: the server has none. Put it behind your proxy/ingress, or bind to
-  loopback and tunnel.
-* **Timeouts**: `--timeout` is per attempt, `--attempts` multiplies it. Worst case
-  latency ≈ `attempts × timeout`; the defaults (5 × 25 s) are deliberately
-  conservative.

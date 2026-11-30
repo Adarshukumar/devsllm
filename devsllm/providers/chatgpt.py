@@ -666,6 +666,8 @@ class ChatGPT(OpenAICompatibleProvider):
     """
 
     required_auth = False
+    supports_client_proxies = False  # browser transport does not use this setting
+    AVAILABLE_MODELS = ChatGPTReversed.AVAILABLE_MODELS
     default_model = "auto"
 
     def __init__(
@@ -686,10 +688,6 @@ class ChatGPT(OpenAICompatibleProvider):
         super().__init__(api_key=api_key, tools=tools, proxies=proxies)
         self.timeout = timeout
         self.chat = Chat(self)
-
-    @property
-    def AVAILABLE_MODELS(self) -> List[str]:
-        return ChatGPTReversed.AVAILABLE_MODELS
 
     @classmethod
     def get_models(cls, api_key: Optional[str] = None) -> List[str]:

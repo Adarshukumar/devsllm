@@ -30,7 +30,7 @@ devsllm ask --system "be terse" "define entropy"
 | `--max-tokens` | provider default | token cap |
 | `-t, --temperature` | provider default | sampling temperature |
 | `--json` | off | print the raw response object |
-| `--all-providers` | off | include the 14 key-gated providers |
+| `--all-providers` | off | include auth/policy-gated providers (credentials may still be required) |
 | `--debug` | off | re-enable provider debug output |
 
 Sample output (streaming):
@@ -93,16 +93,16 @@ AI4Chat  (277)
 
 ## `devsllm providers`
 
-Readiness inventory.
+Configuration eligibility inventory, not a live health check. Counts shown below are historical examples.
 
 ```console
 $ devsllm providers | tail -4
-Venice            ready
-WiseCat           ready
-Zai               ready
-Zenmux            needs key
+Venice            eligible
+WiseCat           eligible
+Zai               eligible
+Zenmux            excluded/opt-in
 
-24/38 providers ready
+... providers eligible (not a live health check)
 ```
 
 `--json` gives the full row set (`provider`, `routable`, `requires_key`, `models`),
@@ -113,7 +113,7 @@ which is what the HTTP dashboard consumes.
 ## `devsllm serve`
 
 ```bash
-devsllm serve --host 0.0.0.0 --port 8099 --timeout 25
+devsllm serve --host 127.0.0.1 --port 8099 --timeout 25
 ```
 
 Identical to `devsllm-serve`; see [`SERVER.md`](SERVER.md).
@@ -141,6 +141,7 @@ devsllm ask -m "Gemini/gemini-3.6-flash" "hi"
 # exclude the browser-backed providers entirely
 devsllm ask -m auto --attempts 5 "hi"      # they self-demote after one failure
 
-# wide sweep across key-gated providers
-devsllm ask --all-providers -m "Groq/llama-3.3-70b" "hi"
+# include opt-in providers; credentials may still be required.
+# The CLI does not currently configure per-provider API keys.
+devsllm providers --all-providers
 ```

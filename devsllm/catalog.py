@@ -1,8 +1,8 @@
 """Model catalogue.
 
-One place to ask "what can I call?". Providers declare ``AVAILABLE_MODELS``;
-providers that discover theirs at runtime get fetched in the background by
-:class:`devsllm.discovery.BackgroundModelFetcher`, so this stays instant.
+One place to inspect class-declared model IDs. A provider may update its list
+in the background after it is initialized; listing does not initialize providers
+or verify that any upstream endpoint is live.
 """
 
 from __future__ import annotations
@@ -46,20 +46,16 @@ class Catalog:
                 declared = getattr(cls, "AVAILABLE_MODELS", None)
                 if isinstance(declared, (list, tuple)) and declared:
                     models[name] = [str(m) for m in declared]
-                elif not getattr(cls, "required_auth", False):
-                    try:
-                        models[name] = [str(m) for m in cls().models.list()]
-                    except Exception:
-                        models[name] = []
                 else:
+                    # Avoid adapter construction or network discovery here.
                     models[name] = []
             self._models = models
-            return models
+            return {name: list(entries) for name, entries in models.items()}
 
     def list(self, refresh: bool = False) -> Dict[str, List[str]]:
         if refresh or not self._models:
             return self.refresh()
-        return dict(self._models)
+        return {name: list(entries) for name, entries in self._models.items()}
 
     def get(self, provider: str) -> List[str]:
         models = self.list()
@@ -73,6 +69,13 @@ class Catalog:
 
     def total(self) -> int:
         return sum(len(v) for v in self.list().values())
+
+    # Backward-friendly names also used in the documentation.
+    def count(self) -> int:
+        return self.total()
+
+    def search(self, needle: str, limit: int = 10) -> List[str]:
+        return self.find(needle, limit=limit)
 
     # -- lookup ------------------------------------------------------------
     def qualified(self) -> List[str]:

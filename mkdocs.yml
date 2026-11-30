@@ -1,6 +1,6 @@
 site_name: DevsLLM
 site_description: 38 text providers behind one OpenAI-compatible interface, with honest failover.
-repo_url: https://github.com/Adarshukumar/
+repo_url: https://github.com/Adarshukumar/devsllm
 site_author: Adarshukumar
 theme:
   name: material
@@ -24,15 +24,14 @@ markdown_extensions:
       alternate_style: true
 nav:
   - Overview: README.md
-  - Docs index: docs/README.md
-  - Recipes: docs/RECIPES.md
-  - Architecture: docs/ARCHITECTURE.md
-  - API: docs/API.md
-  - Providers: docs/PROVIDERS.md
-  - CLI: docs/CLI.md
-  - Server: docs/SERVER.md
-  - Design notes: docs/DESIGN.md
-  - Testing: docs/TESTING.md
-  - Troubleshooting: docs/TROUBLESHOOTING.md
-  - Changelog: CHANGELOG.md
-  - Contributing: CONTRIBUTING.md
+  - Recipes: RECIPES.md
+  - Architecture: ARCHITECTURE.md
+  - API: API.md
+  - Providers: PROVIDERS.md
+  - CLI: CLI.md
+  - Server: SERVER.md
+  - Design notes: DESIGN.md
+  - Testing: TESTING.md
+  - Reliability: RELIABILITY.md
+  - File inventory: FILE_INVENTORY.md
+  - Troubleshooting: TROUBLESHOOTING.md

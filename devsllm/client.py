@@ -22,10 +22,10 @@ Design notes
 from __future__ import annotations
 
 import difflib
+import inspect
+import queue
 import random
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 from typing import (
     Any,
     Dict,
@@ -33,6 +33,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -74,31 +75,14 @@ def _providers() -> Dict[str, Type[OpenAICompatibleProvider]]:
     return found
 
 
-_MODEL_CACHE: Dict[str, List[str]] = {}
-
-
 def _models_of(cls: Type[OpenAICompatibleProvider]) -> List[str]:
-    """Declared models for a provider class.
-
-    ``AVAILABLE_MODELS`` is a plain list on most providers but a ``property``
-    on a few, so anything that is not a list is resolved by instantiating the
-    provider once (and cached — instantiation can open a session).
-    """
-    name = cls.__name__
-    if name in _MODEL_CACHE:
-        return _MODEL_CACHE[name]
-
-    declared = cls.__dict__.get("AVAILABLE_MODELS") or getattr(cls, "AVAILABLE_MODELS", None)
-    models: List[str] = []
+    """Return class-declared model IDs without initializing the provider."""
+    declared = getattr(cls, "AVAILABLE_MODELS", None)
     if isinstance(declared, (list, tuple)):
-        models = [str(m) for m in declared]
-    else:
-        try:
-            models = [str(m) for m in cls().models.list()]
-        except Exception:
-            models = []
-    _MODEL_CACHE[name] = models
-    return models
+        return [str(m) for m in declared]
+    # Planning must not start browsers, discovery, or network calls. Providers
+    # without a declared class list can still be tried with model="auto".
+    return []
 
 
 def _text(message: Any) -> str:
@@ -138,25 +122,45 @@ class Completions:
         attempts: Optional[int] = None,
         **kwargs: Any,
     ) -> Any:
+        if not isinstance(model, str):
+            raise ValueError("model must be a string")
+        if isinstance(messages, (str, bytes)) or not isinstance(messages, Sequence):
+            raise ValueError("messages must be a sequence of message dictionaries")
+        if any(not isinstance(message, dict) for message in messages):
+            raise ValueError("messages must contain message dictionaries")
         chain = self._client._plan(model, provider=provider, exclude=exclude)
         if not chain:
             raise NoProviderAvailable(f"no provider matched model={model!r}")
-        budget = attempts or self._client.attempts
+        if attempts is not None and (isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1):
+            raise ValueError("attempts must be a positive integer")
+        budget = attempts if attempts is not None else self._client.attempts
+        # A single generic key must never be offered to an arbitrary failover provider.
+        explicit = bool(provider or self._client.provider)
+        if "/" in model:
+            prefix = model.split("/", 1)[0].lower()
+            explicit = explicit or any(n.lower() == prefix for n in self._client._registry)
+        allow_legacy_key = explicit and len(chain) == 1
         trail: List[str] = []
 
         for attempt, (name, cls, resolved) in enumerate(chain[:budget], start=1):
             try:
                 if stream:
                     def open_stream(name=name, cls=cls, resolved=resolved):
-                        instance = self._client._instance(name, cls)
+                        instance = self._client._instance(name, cls, allow_legacy_key=allow_legacy_key)
                         generator = instance.chat.completions.create(
                             model=resolved, messages=list(messages), stream=True, **kwargs
                         )
                         iterator = iter(generator)
                         # Some providers open with a role-only chunk; skip those and
-                        # require real content before handing back a generator, so a
+                        # require text or tool-call content before returning, so a
                         # dead stream fails over instead of yielding nothing.
-                        return self._first_content(name, iterator), iterator
+                        try:
+                            return self._first_content(name, iterator), iterator
+                        except BaseException:
+                            close = getattr(iterator, "close", None)
+                            if callable(close):
+                                close()
+                            raise
 
                     first, iterator = self._client._guarded(name, open_stream)
                     self._client._note(name, ok=True)
@@ -165,7 +169,7 @@ class Completions:
                 response = self._client._guarded(
                     name,
                     lambda name=name, cls=cls, resolved=resolved: self._client._instance(
-                        name, cls
+                        name, cls, allow_legacy_key=allow_legacy_key
                     )
                     .chat.completions.create(model=resolved, messages=list(messages), **kwargs),
                 )
@@ -179,7 +183,11 @@ class Completions:
                 trail.append(f"{name}: empty stream")
             except Exception as exc:  # noqa: BLE001 - any provider failure is a failover signal
                 self._client._note(name, ok=False)
-                trail.append(f"{name}: {type(exc).__name__}: {exc}".replace("\n", " ")[:200])
+                detail = f"{name}: {type(exc).__name__}: {exc}".replace("\n", " ")
+                for secret in (self._client.api_key, *self._client.api_keys.values()):
+                    if secret:
+                        detail = detail.replace(secret, "[redacted]")
+                trail.append(detail[:200])
         raise NoProviderAvailable(
             "; ".join(trail) if trail else f"no usable provider for {model!r}", trail
         )
@@ -191,16 +199,21 @@ class Completions:
                 chunk = next(iterator)
             except StopIteration as exc:
                 raise ProviderError(f"{name}: stream ended before any content") from exc
-            delta = getattr(getattr(chunk, "choices", [None])[0], "delta", None)
-            if getattr(delta, "content", None):
+            choices = getattr(chunk, "choices", None) or []
+            delta = getattr(choices[0], "delta", None) if choices else None
+            if getattr(delta, "content", None) or getattr(delta, "tool_calls", None):
                 return chunk
-        raise ProviderError(f"{name}: first {lookahead} stream chunks carried no content")
+        raise ProviderError(f"{name}: first {lookahead} stream chunks carried no text or tool calls")
 
     @staticmethod
     def _relay(first: ChatCompletionChunk, rest: Iterable[Any]) -> Generator[Any, None, None]:
-        yield first
-        for chunk in rest:
-            yield chunk
+        try:
+            yield first
+            yield from rest
+        finally:
+            close = getattr(rest, "close", None)
+            if callable(close):
+                close()
 
 
 class Chat:
@@ -217,6 +230,7 @@ class Client:
         provider: Optional[Type[OpenAICompatibleProvider]] = None,
         model: Optional[str] = None,
         api_key: Optional[str] = None,
+        api_keys: Optional[Mapping[str, str]] = None,
         proxies: Optional[dict] = None,
         exclude: Optional[Iterable[str]] = None,
         drop_auth_providers: bool = True,
@@ -227,6 +241,7 @@ class Client:
         self.provider = provider
         self.default_model = model or "auto"
         self.api_key = api_key
+        self.api_keys = {name.lower(): key for name, key in (api_keys or {}).items()}
         self.proxies = proxies
         self.exclude = {e.lower() for e in (exclude or ())}
         self.drop_auth_providers = drop_auth_providers
@@ -235,7 +250,9 @@ class Client:
         self.print_provider_info = print_provider_info
 
         self._lock = threading.RLock()
-        self._instances: Dict[str, OpenAICompatibleProvider] = {}
+        self._instances: Dict[Tuple[str, Optional[str]], OpenAICompatibleProvider] = {}
+        # Bounded abandoned attempts: threads cannot be forcefully cancelled.
+        self._attempt_slots = threading.BoundedSemaphore(32)
         self._failures: Dict[str, int] = {}
         self._registry = _providers()
 
@@ -278,31 +295,73 @@ class Client:
         return sorted(_providers())
 
     # -- internals ---------------------------------------------------------
-    def _instance(self, name: str, cls: Type[OpenAICompatibleProvider]) -> OpenAICompatibleProvider:
+    def _instance(
+        self, name: str, cls: Type[OpenAICompatibleProvider], *, allow_legacy_key: bool = False
+    ) -> OpenAICompatibleProvider:
+        # Explicitly configured provider-specific credentials take precedence.
+        key = self.api_keys.get(name.lower())
+        if key is None and allow_legacy_key:
+            key = self.api_key
+        cache_key = (name, key)
         with self._lock:
-            instance = self._instances.get(name)
-            if instance is None:
-                instance = cls(api_key=self.api_key) if self.api_key else cls()
-                self._instances[name] = instance
+            instance = self._instances.get(cache_key)
+        if instance is not None:
             return instance
 
-    def _guarded(self, name: str, fn: Any, timeout: Optional[float] = None) -> Any:
-        """Run one provider attempt with a hard deadline.
+        # Never hold the shared state lock while running provider code: an
+        # adapter may hang during construction even after a caller times out.
+        signature = inspect.signature(cls)
+        parameters = signature.parameters
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+        options: Dict[str, Any] = {}
+        if key is not None:
+            if "api_key" not in parameters and not accepts_kwargs:
+                raise ProviderError(f"{name}: provider does not accept an API key")
+            options["api_key"] = key
+        if self.proxies:
+            # **kwargs alone does not prove an adapter actually uses proxies.
+            if "proxies" not in parameters or getattr(cls, "supports_client_proxies", True) is False:
+                raise ProviderError(f"{name}: provider does not explicitly support proxy configuration")
+            options["proxies"] = self.proxies
+        instance = cls(**options)
+        with self._lock:
+            return self._instances.setdefault(cache_key, instance)
 
-        Provider code is third-party and some of it blocks (browser sessions,
-        hung sockets). A thread is abandoned rather than killed — daemon, so the
-        process still exits — but the caller fails over immediately.
+    def _guarded(self, name: str, fn: Any, timeout: Optional[float] = None) -> Any:
+        """Bound the caller's wait; timed-out provider code cannot be killed.
+
+        Workers are daemon threads and retain a slot until they finish. This
+        bounds the number of abandoned workers per client, rather than silently
+        accumulating one per request indefinitely.
         """
-        limit = timeout or self.timeout
+        limit = self.timeout if timeout is None else timeout
         if not limit or limit <= 0:
             return fn()
-        pool = ThreadPoolExecutor(max_workers=1)
+        if not self._attempt_slots.acquire(blocking=False):
+            raise ProviderError(f"{name}: too many provider attempts still running")
+        result: queue.Queue = queue.Queue(maxsize=1)
+
+        def run() -> None:
+            try:
+                try:
+                    result.put((True, fn()))
+                except BaseException as exc:
+                    result.put((False, exc))
+            finally:
+                self._attempt_slots.release()
+
         try:
-            return pool.submit(fn).result(timeout=limit)
-        except FutureTimeout as exc:
+            threading.Thread(target=run, name=f"devsllm-{name}", daemon=True).start()
+        except BaseException:
+            self._attempt_slots.release()
+            raise
+        try:
+            ok, value = result.get(timeout=limit)
+        except queue.Empty as exc:
             raise ProviderError(f"{name}: timed out after {limit}s") from exc
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+        if not ok:
+            raise value
+        return value
 
     def _note(self, name: str, *, ok: bool) -> None:
         """Cheap in-process scoreboard: providers that just failed go last."""
@@ -346,13 +405,19 @@ class Client:
                     bare = model
                     if "/" in model and model.split("/", 1)[0].lower() == name.lower():
                         bare = model.split("/", 1)[1]
+                    if not allowed(name, cls):
+                        return []
+                    if bare in ("auto", ""):
+                        bare = (_models_of(cls) or ["auto"])[0]
                     return [(name, cls, bare)]
+            # A misspelled explicit provider must not route elsewhere.
+            return []
 
         if "/" in model:
             head, tail = model.split("/", 1)
             for name, cls in self._registry.items():
-                if name.lower() == head.lower() and allowed(name, cls):
-                    return [(name, cls, tail)]
+                if name.lower() == head.lower():
+                    return [(name, cls, tail)] if allowed(name, cls) else []
 
         pool = [(n, c) for n, c in self._registry.items() if allowed(n, c)]
 
@@ -368,7 +433,8 @@ class Client:
         lowered = model.lower()
         partial = [(n, c) for n, c in pool if any(lowered in m.lower() for m in _models_of(c))]
         if partial:
-            return [(n, c, model) for n, c in self._rank(partial)] + [
+            return [(n, c, next(m for m in _models_of(c) if lowered in m.lower()))
+                    for n, c in self._rank(partial)] + [
                 (n, c, model) for n, c in self._rank(pool) if (n, c) not in partial
             ]
 

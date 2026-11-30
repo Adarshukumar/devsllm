@@ -29,7 +29,7 @@ If *everything* fails with the same error, check your network and DNS before bla
 the library:
 
 ```bash
-devsllm providers          # 24/38 ready = registry is fine
+devsllm providers          # eligibility only, not a live provider check
 devsllm ask --attempts 8 "hi"
 ```
 
@@ -79,10 +79,10 @@ exactly one element, so `attempts` has nothing to advance to. Use `auto` with
 
 ### Key-gated providers are missing
 
-They are off by default; 14 of 38 require opt-in.
+Auth/policy-gated providers are off by default. Credentials or other configuration may be required.
 
 ```python
-Client(drop_auth_providers=False)     # then supply keys via env or api_key=
+Client(drop_auth_providers=False, api_keys={"OpenRouter": "YOUR_KEY"})
 ```
 
 ```bash
@@ -99,12 +99,11 @@ policy flag, not a credential check.
 Editable installs cache package metadata. Rebuild:
 
 ```bash
-rm -rf src/*.egg-info build
+rm -rf *.egg-info build
 python -m pip install -e .
 ```
 
-Also make sure the package lives at `src/devsllm/` — a `devsllm/` directory next to
-`pyproject.toml` becomes a namespace package and shadows the real one.
+The package must live at the top-level `devsllm/` directory next to `pyproject.toml`. Reinstall after switching from the old `src/` layout.
 
 ---
 
@@ -114,7 +113,7 @@ Bind it to `0.0.0.0`, run it under a supervisor (systemd, Docker `CMD`, `nohup`)
 remember there is no auth: put it behind a proxy or on loopback.
 
 ```bash
-DEVSLLM_PORT=8099 devsllm-serve --host 0.0.0.0 --port 8099
+devsllm-serve --host 127.0.0.1 --port 8099
 ```
 
 ---

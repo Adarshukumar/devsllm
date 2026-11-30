@@ -32,9 +32,9 @@ prove, put that in `examples/`, not in `tests/`.
 
 ## Adding a provider
 
-1. `src/devsllm/providers/yours.py` — subclass `OpenAICompatibleProvider`, set
+1. `devsllm/providers/yours.py` — subclass `OpenAICompatibleProvider`, set
    `required_auth` and `AVAILABLE_MODELS`, implement `chat.completions.create`.
-2. Export the class from `src/devsllm/providers/__init__.py`.
+2. Export the class from `devsllm/providers/__init__.py`.
 3. Follow the contract in [`docs/PROVIDERS.md`](docs/PROVIDERS.md):
    raise on failure, never return error text as content, normalise quirks inside the
    adapter, no media, no hard-coded keys.

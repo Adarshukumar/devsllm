@@ -29,11 +29,10 @@ from ..version import __version__
 
 __all__ = ["serve", "main", "DevsLLMServer", "make_handler"]
 
-_CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-}
+# No cross-origin access by default. Put authentication and CORS policy in
+# a trusted reverse proxy when deploying beyond the local machine.
+_CORS: Dict[str, str] = {}
+_MAX_BODY_BYTES = 1024 * 1024
 
 _PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -90,7 +89,7 @@ async function go(){
     messages: [{role:'user', content: document.getElementById('prompt').value}],
     stream: true
   });
-  const res = await fetch('/v1/chat/completions', {method:'POST', body});
+  const res = await fetch('/v1/chat/completions', {method:'POST', headers: {'Content-Type':'application/json'}, body});
   if (!res.ok) { out.textContent = await res.text(); return; }
   const reader = res.body.getReader(), dec = new TextDecoder();
   let buf = '';
@@ -175,7 +174,7 @@ def make_handler(client: Client, dashboard: bool = True):
             cache["models"] = {
                 name: models
                 for name, cls in client._registry.items()
-                if (models := _models_of(cls))
+                if name in client.available() and (models := _models_of(cls))
             }
         return cache["models"]
 
@@ -204,13 +203,23 @@ def make_handler(client: Client, dashboard: bool = True):
             self._send(code, json.dumps(payload, default=str).encode(), "application/json")
 
         def _body(self) -> Dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
-            if not length:
-                return {}
+            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json":
+                raise ValueError("Content-Type must be application/json")
             try:
-                return json.loads(self.rfile.read(length) or b"{}")
-            except json.JSONDecodeError:
-                return {}
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError as exc:
+                raise ValueError("invalid Content-Length") from exc
+            if length < 1 or length > _MAX_BODY_BYTES:
+                self.close_connection = True
+                raise ValueError("request body must be between 1 byte and 1 MiB")
+            try:
+                payload = json.loads(self.rfile.read(length))
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise ValueError("request body must be valid JSON") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("request body must be a JSON object")
+            return payload
 
         # -- verbs ---------------------------------------------------------
         def do_OPTIONS(self) -> None:  # noqa: N802
@@ -237,7 +246,7 @@ def make_handler(client: Client, dashboard: bool = True):
                         "status": "ok",
                         "version": __version__,
                         "providers_ready": len(ready),
-                        "providers_total": len(client.get_chat_providers()),
+                        "providers_total": len(client.registry),
                         "models": sum(len(v) for v in table().values()),
                     },
                 )
@@ -269,18 +278,30 @@ def make_handler(client: Client, dashboard: bool = True):
                 self._json(404, {"error": {"message": f"no route {path}"}})
                 return
 
-            payload = self._body()
+            try:
+                payload = self._body()
+            except ValueError as exc:
+                self.close_connection = True
+                self._json(400, {"error": {"message": str(exc)}})
+                return
             model = payload.get("model") or "auto"
             messages = payload.get("messages") or []
-            stream = bool(payload.get("stream"))
-            if not messages:
-                self._json(400, {"error": {"message": "messages is required"}})
+            stream = payload.get("stream", False)
+            if not isinstance(model, str):
+                self._json(400, {"error": {"message": "model must be a string"}})
+                return
+            if not isinstance(stream, bool):
+                self._json(400, {"error": {"message": "stream must be a boolean"}})
+                return
+            if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
+                self._json(400, {"error": {"message": "messages must be a non-empty array of objects"}})
                 return
 
             kwargs = {
                 key: payload[key]
                 for key in ("max_tokens", "temperature", "top_p", "stop", "presence_penalty",
-                            "frequency_penalty", "seed")
+                            "frequency_penalty", "seed", "tools", "tool_choice",
+                            "response_format", "max_completion_tokens")
                 if payload.get(key) is not None
             }
 
@@ -289,8 +310,14 @@ def make_handler(client: Client, dashboard: bool = True):
                     reply = client.chat.completions.create(
                         model=model, messages=messages, **kwargs
                     )
-                    text = reply.choices[0].message.content or ""
-                    self._json(200, _completion(getattr(reply, "model", model) or model, text))
+                    if callable(getattr(reply, "model_dump", None)):
+                        result = reply.model_dump(exclude_none=True, mode="json")
+                    elif callable(getattr(reply, "dict", None)):
+                        result = reply.dict(exclude_none=True)
+                    else:
+                        text = reply.choices[0].message.content or ""
+                        result = _completion(getattr(reply, "model", model) or model, text)
+                    self._json(200, result)
                     return
                 self._stream(model, messages, kwargs)
             except NoProviderAvailable as exc:
@@ -300,6 +327,10 @@ def make_handler(client: Client, dashboard: bool = True):
 
         # -- SSE -----------------------------------------------------------
         def _stream(self, model: str, messages: List[Dict[str, Any]], kwargs: Dict[str, Any]) -> None:
+            # Opening happens before headers so initial failures produce a real 503.
+            pieces = client.chat.completions.create(
+                model=model, messages=messages, stream=True, **kwargs
+            )
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -319,20 +350,33 @@ def make_handler(client: Client, dashboard: bool = True):
 
             first = True
             try:
-                for piece in client.chat.completions.create(
-                    model=model, messages=messages, stream=True, **kwargs
-                ):
-                    text = getattr(getattr(piece.choices[0], "delta", None), "content", None)
-                    if not text:
-                        continue
-                    emit(_delta(model, text, first))
-                    first = False
-                emit("data: [DONE]\n\n")
-            except NoProviderAvailable as exc:
-                emit({"error": {"message": str(exc), "trail": exc.trail}})
+                for piece in pieces:
+                    if callable(getattr(piece, "model_dump", None)):
+                        frame = piece.model_dump(exclude_none=True, mode="json")
+                    elif callable(getattr(piece, "dict", None)):
+                        frame = piece.dict(exclude_none=True)
+                    else:
+                        choices = getattr(piece, "choices", None) or []
+                        delta = getattr(choices[0], "delta", None) if choices else None
+                        text = getattr(delta, "content", None)
+                        if not text:
+                            continue
+                        frame = _delta(model, text)
+                    choices = frame.get("choices") or []
+                    if first and choices:
+                        choices[0].setdefault("delta", {}).setdefault("role", "assistant")
+                        first = False
+                    emit(frame)
                 emit("data: [DONE]\n\n")
             except (BrokenPipeError, ConnectionResetError):
                 return
+            except Exception as exc:  # a stream cannot change HTTP status after headers
+                emit({"error": {"message": f"{type(exc).__name__}: {exc}"}})
+                emit("data: [DONE]\n\n")
+            finally:
+                close = getattr(pieces, "close", None)
+                if callable(close):
+                    close()
 
     return Handler
 
@@ -340,7 +384,7 @@ def make_handler(client: Client, dashboard: bool = True):
 class DevsLLMServer:
     """Thin wrapper so the server can be started and stopped from Python."""
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8099, attempts: int = 5,
+    def __init__(self, host: str = "127.0.0.1", port: int = 8099, attempts: int = 5,
                  timeout: Optional[float] = 25.0, dashboard: bool = True) -> None:
         self.client = Client(attempts=attempts, timeout=timeout)
         self.httpd = _QuietServer((host, port), make_handler(self.client, dashboard))
@@ -348,7 +392,7 @@ class DevsLLMServer:
 
     def serve_forever(self) -> None:
         ready = len(self.client.available())
-        total = len(self.client.get_chat_providers())
+        total = len(self.client.registry)
         print(f"[devsllm] listening on http://{self.host}:{self.port}  ({ready}/{total} providers ready)")
         try:
             self.httpd.serve_forever()
@@ -361,7 +405,7 @@ class DevsLLMServer:
         self.httpd.shutdown()
 
 
-def serve(host: str = "0.0.0.0", port: int = 8099, attempts: int = 5,
+def serve(host: str = "127.0.0.1", port: int = 8099, attempts: int = 5,
           timeout: Optional[float] = 25.0) -> int:
     DevsLLMServer(host=host, port=port, attempts=attempts, timeout=timeout).serve_forever()
     return 0
@@ -371,7 +415,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="devsllm-serve", description="DevsLLM OpenAI-compatible server")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8099)
     parser.add_argument("-a", "--attempts", type=int, default=5)
     parser.add_argument("--timeout", type=float, default=25.0)

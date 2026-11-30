@@ -1,12 +1,10 @@
 # Testing
 
-The suite is **fully offline**: 30 tests, no network, no keys, no browser. It runs in
-about four seconds.
+The suite is designed to be offline: fake providers and a local HTTP server avoid real provider calls. The original snapshot contained 30 tests; additional regression checks have since been added. The restructured version was not run or live-verified as part of this change.
 
 ```bash
 python -m pytest tests -q
-# ............................  [100%]
-# 30 passed in 4.1s
+# Results depend on your environment.
 ```
 
 ---

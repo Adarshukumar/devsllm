@@ -4,6 +4,16 @@ All notable changes to this project. Versions follow [SemVer](https://semver.org
 
 ---
 
+## Unreleased — root layout and reliability hardening
+
+- Moved `devsllm/` to the repository root and updated packaging and installation guidance.
+- Made pinned routing respect filters, fixed partial model resolution, scoped credentials, and rejected unsupported proxy configuration instead of silently ignoring it.
+- Replaced executor attempts with bounded daemon workers; timeouts still cannot cancel work.
+- Defaulted the unauthenticated server to loopback, removed permissive CORS, bounded JSON bodies and preserved more response/stream fields.
+- Removed a hard-coded Liquid session and DeepAI key; Liquid and OllamaSwarm now require opt-in. Verify/revoke any credential exposed in historical commits separately.
+- Enabled TLS certificate verification for HTTPS proxies, removed an unused undeclared import, improved cache writes and corrected documentation.
+- Added offline regression checks. They were not run for this change; no live provider calls were made.
+
 ## [1.0.0] — 2026-11-30
 
 First public release, published as **DevsLLM** by

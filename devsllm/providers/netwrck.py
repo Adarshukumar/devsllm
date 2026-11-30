@@ -1,5 +1,4 @@
 """Netwrck provider (guest endpoint only)."""
-from aiohttp.log import client_logger
 
 import json
 import re

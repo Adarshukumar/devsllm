@@ -86,8 +86,7 @@ failover, because the failure happens inside `create`, not on first iteration.
 
 ## 3. Addressing
 
-`_plan` is a pure function of (registry, options, model string). It never calls the
-network.
+`_plan` uses declared class model lists and does not instantiate adapters or initiate network discovery.
 
 | input | resolution |
 |---|---|
@@ -102,37 +101,23 @@ Why the fallback instead of an error: providers accept ids they never declare
 (pass-through to an upstream router). Refusing to try would be less useful than
 trying and reporting the trail.
 
-`provider=` / `exclude=` are applied *before* addressing, so
-`create(model="auto", provider="IBM")` and `create(model="IBM/llama", ...)` converge.
+Exclusions and `drop_auth_providers` apply to explicitly pinned providers too.
+An unknown explicit provider does not fall back. `provider=...` with `model="auto"`
+chooses the provider's first declared model, when available.
 
 ---
 
-## 4. Supervision: deadlines, threads, and what "timeout" means
+## 4. Supervision: deadlines and worker limits
 
-Provider code is third-party. Some of it blocks for minutes (browser sessions, hung
-sockets, `input()` loops). DevsLLM does **not** trust it:
-
-```python
-pool = ThreadPoolExecutor(max_workers=1)
-try:
-    return pool.submit(fn).result(timeout=limit)      # hard deadline
-except FutureTimeout:
-    raise ProviderError(f"{name}: timed out after {limit}s")
-finally:
-    pool.shutdown(wait=False, cancel_futures=True)
-```
-
-* Each attempt gets a fresh single-worker executor — no shared queue, no head-of-line
-  blocking between providers.
-* The thread is **abandoned, not killed**. Python cannot kill threads; making it a
-  daemon means a wedged provider can never stop the interpreter from exiting.
-* `timeout=None` disables the deadline (useful when you self-manage timeouts).
-* For streams, the deadline covers *opening* the stream and pulling the first real
-  chunk. Iteration afterwards is unbounded — a provider that stalls mid-stream is
-  the caller's budget to manage.
-
-The cost of this design is honest: abandoned threads may still hold a socket until
-the OS collects them. The benefit is that no single provider can own your latency.
+Each timed attempt runs in a daemon thread, with a per-client limit of 32
+outstanding workers. The caller waits up to `timeout` for the result. Python
+cannot safely stop a running thread: on timeout the work can continue, holding
+resources and making side effects, until the provider returns. Saturation causes
+new timed attempts to fail rather than spawning unlimited abandoned threads.
+`timeout=None` disables this supervision. The streaming deadline covers opening
+and the first content or tool-call chunk only; later iteration is not bounded.
+Provider construction occurs outside the client state lock so a hung constructor
+cannot hold that lock indefinitely.
 
 ---
 
@@ -159,8 +144,8 @@ hurt me" gets 90% of the benefit for ten lines and no state machine.
 
 Every provider ultimately returns one of:
 
-* `core.ChatCompletion` — `id`, `object`, `created`, `model`, `choices[]`, `usage`
-* `core.ChatCompletionChunk` — same, but `choices[i].delta` instead of `.message`
+* `providers.utils.ChatCompletion` — `id`, `object`, `created`, `model`, `choices[]`, `usage`
+* `providers.utils.ChatCompletionChunk` — same, but `choices[i].delta` instead of `.message`
 
 `_usable()` inspects `choices[0].message`: any non-whitespace `content` or a
 `tool_calls` list counts as usable. Everything else is a failure, including the
@@ -175,12 +160,12 @@ are handled *inside* the adapter, so the client stays simple.
 ## 7. Concurrency
 
 * `Client` is thread-safe for instance caching (`threading.RLock`).
-* Provider instances are shared per client — instantiate one `Client` per process
-  (or per thread-group) rather than per call: constructions can open sessions.
+* Provider instances are shared per client. Adapters and their sessions are not all
+  proven thread-safe; use external synchronization or separate clients where needed.
 * The HTTP server is `ThreadingHTTPServer`, one thread per request, each sharing the
   same `Client` — so the scoreboard is shared, which is exactly what you want for a
   long-lived server.
-* No global state beyond the immutable provider registry scan and the model cache.
+* Several adapters also maintain module-level state; treat concurrency guarantees as adapter-specific.
 
 ---
 
@@ -188,7 +173,7 @@ are handled *inside* the adapter, so the client stays simple.
 
 | you want | cut in at |
 |---|---|
-| a new provider | `src/devsllm/providers/yours.py` + export in `providers/__init__.py` |
+| a new provider | `devsllm/providers/yours.py` + export in `providers/__init__.py` |
 | different selection policy | subclass `Client`, override `_plan` |
 | different supervision | pass `timeout=None`, wrap `create()` yourself |
 | your own transport | implement a class with `chat.completions.create` and inject it in `_registry` (this is how the tests work) |
@@ -199,9 +184,4 @@ are handled *inside* the adapter, so the client stays simple.
 
 ## 9. Why the module names are what they are
 
-The package was rebuilt from an Apache-2.0 provider collection, so the layout is
-deliberate: root modules are the *concepts* (`client`, `catalog`, `core`, `errors`,
-`streams`, `toolkit`, `helpers`, `prompts`, `discovery`), directories are the
-*subsystems* (`providers`, `identity`, `net`, `api`). Nothing is named after the
-upstream project, and no media/search code paths exist in the tree — there is no
-dormant TTS class to accidentally reach for.
+The package was rebuilt from an Apache-2.0 provider collection. Root modules represent concepts and directories represent subsystems. Some inherited adapters retain functionality beyond the main text-chat surface and should be reviewed individually.

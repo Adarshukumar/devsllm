@@ -4,6 +4,7 @@ Uses the site's internal chat API with browser session cookies.
 """
 
 import json
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -58,60 +59,16 @@ MODELS = {
 AVAILABLE_MODELS = list(MODELS.keys())
 DEFAULT_MODEL = "lfm2.5-24b-a2b"
 
-_cached_session = None
-_cached_user_id = None
-
-FALLBACK_COOKIES = (
-    "__Host-authjs.csrf-token=0f384ca202347cd47eb24a4cb3374a8545c7d7a563585ec3bbafa76edc5053a6%7C05c1a31371c162147fdfddcf6745c3034d5b71961409a7a57c6fe59bfcae502b; "
-    "_ga=GA1.1.89583887.1793329932; "
-    "__Secure-authjs.callback-url=https%3A%2F%2Fplayground.liquid.ai%2Fsign-in%3FcallbackUrl%3D%252Fchat; "
-    "_ga_YR3K1FLCF0=GS2.1.s1793329931$o1$g1$t1793329946$j45$l0$h0; "
-    "__Secure-authjs.session-token=eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2Q0JDLUhTNTEyIiwia2lkIjoia2RkNmpSdVJINmFoR3pDRHd0b1dMcldNTGoyb3Byc2pON3djUGd1cnhZUko3eVVKZS01Z1hob1VpSzhXZnlpXzI0LUZvT0tkcmtTQTdrYktaaFU3UWcifQ..TXJKpufamNXOlk-INacglQ.dMTmTJL67FA7M3KuZuUav0ArzAlY2HKIbuQk4m8Fgl8lXVYNEU6TK9ekK0V1dpUDgkwpu7zKTViAQhECVgP_9gcP8EaHAS0LGO_pf6P0s_zV_ermvjLg_ggH_UJuzeo5PHP1QJONgOEcljTc8l8Tw6DCAD1YUScd4yf9_ZETlRIW3y6fR4nx8hviMawfilsl0de1vc6AA3bOy8ETLmBAcCW53LHfkL9P3X-WNawRgijgOZ34I16tHPbsE6zIiWlZ0YkKhVn4MdW6fT9EfZ9PfRN1Efx-YKp2-QdUn2bEfFtRCi88KIlUnoAD7N5Wel2Z7QqBMsjnLlLsSGcBWVFQ1FPvN_DA3y-jx-wNRlzxEw6E8wkw2sUD3mSWEVuBWnVv7Vm-OB4IWE5jZ214vq5_kA.mwbZH90SquT3webINCSkgWfPVJjX1odPioMi0xScOlE"
-)
-
-
-def _get_session_cookies():
-    global _cached_session
-    if _cached_session is not None:
-        return _cached_session
-    try:
-        s = requests.Session()
-        s.headers.update({"Cookie": FALLBACK_COOKIES, "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"})
-        _cached_session = s
-        return _cached_session
-    except Exception:
-        return requests.Session()
-
-
-def _cookie_header() -> str:
-    try:
-        s = _get_session_cookies()
-        cookies = s.cookies.get_dict()
-        if cookies:
-            return "; ".join(f"{k}={v}" for k, v in cookies.items())
-    except Exception:
-        pass
-    return FALLBACK_COOKIES
-
-
-def _get_user_id() -> Optional[str]:
-    global _cached_user_id
-    if _cached_user_id:
-        return _cached_user_id
-    try:
-        s = _get_session_cookies()
-        cookie_header = _cookie_header()
-        r = s.get(f"{BASE_URL}/api/auth/session", headers={"Cookie": cookie_header, "Referer": f"{BASE_URL}/chat"}, timeout=30)
-        if r.ok:
-            data = r.json()
-            if isinstance(data, dict):
-                uid = data.get("user", {}).get("id")
-                if uid:
-                    _cached_user_id = uid
-                    return uid
-    except Exception:
-        pass
-    return "cmvuecg510006jr08vptpv4tl"
+def _get_user_id(session, cookie_header: str) -> Optional[str]:
+    """Read the user ID from the caller's own authenticated session."""
+    response = session.get(
+        f"{BASE_URL}/api/auth/session",
+        headers={"Cookie": cookie_header, "Referer": f"{BASE_URL}/chat"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    data = response.json()
+    return (data.get("user") or {}).get("id") if isinstance(data, dict) else None
 
 
 class Completions(BaseCompletions):
@@ -127,9 +84,9 @@ class Completions(BaseCompletions):
         except Exception:
             prompt = "\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages)
 
-        s = _get_session_cookies()
-        cookie_header = _cookie_header()
-        user_id = _get_user_id()
+        s = self._client.session
+        cookie_header = self._client.session_cookie
+        user_id = _get_user_id(s, cookie_header)
         payload = {"userId": user_id} if user_id else {}
         r = s.post(
             f"{BASE_URL}/api/chats",
@@ -144,6 +101,8 @@ class Completions(BaseCompletions):
         )
         r.raise_for_status()
         chat_id = r.json().get("newChat", {}).get("id") or r.json().get("id")
+        if not chat_id:
+            raise ValueError("Liquid did not return a chat ID")
 
         resp = s.post(
             f"{BASE_URL}/api/chats/{chat_id}/messages/stream",
@@ -191,7 +150,7 @@ class Completions(BaseCompletions):
         if not final and "</think>" in content:
             final = content.split("</think>")[-1].strip()
         if not final:
-            final = content
+            raise ValueError("Liquid returned no parseable text")
 
         request_id = f"chatcmpl-{uuid.uuid4()}"
         created_time = int(time.time())
@@ -230,9 +189,15 @@ class Chat(BaseChat):
 
 
 class Liquid(OpenAICompatibleProvider):
+    required_auth = True
     AVAILABLE_MODELS = AVAILABLE_MODELS
 
-    def __init__(self, api_key=None, **kwargs):
+    def __init__(self, api_key=None, *, session_cookie=None, proxies=None, **kwargs):
+        # Never ship or reuse another person's browser session.
+        self.session_cookie = session_cookie or os.environ.get("DEVSLLM_LIQUID_COOKIE")
+        if not self.session_cookie:
+            raise ValueError("Liquid requires your own session cookie in DEVSLLM_LIQUID_COOKIE")
+        super().__init__(proxies=proxies)
         self.default_model = DEFAULT_MODEL
         self.chat = Chat(self)
         self.api_key = api_key

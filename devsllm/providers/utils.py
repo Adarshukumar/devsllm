@@ -115,7 +115,7 @@ class ModelData(BaseModel):
 
     id: StrictStr
     object: StrictStr = "model"
-    created: StrictInt = int(time.time())
+    created: StrictInt = Field(default_factory=lambda: int(time.time()))
     owned_by: StrictStr = "devsllm"
     permission: Optional[List[Dict[str, Any]]] = None
     root: Optional[StrictStr] = None

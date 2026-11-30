@@ -6,9 +6,7 @@ Decisions that shaped DevsLLM, the alternative considered, and what it costs.
 
 ## D1 — Text only, no media, no search
 
-**Decision.** The package exposes `chat.completions` and nothing else. Image
-generation, TTS/STT and AI-search wrappers were removed at the base-class boundary,
-not hidden behind flags.
+**Decision.** The main client and server expose text chat. Some inherited adapters still contain media-related paths or references, so this is not a guarantee that the entire tree contains no media functionality.
 
 **Why.** Three reasons, in order of weight:
 
@@ -16,8 +14,7 @@ not hidden behind flags.
    can be validated cheaply ("is there content?"), so failover can be honest for text
    and cannot be for media.
 2. *Auditability.* Every extra surface is code you must trust before the client will
-   ever route through a provider. Cutting at the base class means there is no dormant
-   TTS class to accidentally reach for.
+   ever route through a provider. Keeping the main client focused makes the public interface easier to understand.
 3. *Interface clarity.* "One method family" is a promise a user can hold in their head.
 
 **Cost.** If you need media, this is the wrong package.
@@ -57,22 +54,13 @@ trade: one token of latency for the ability to recover without the caller's help
 
 ---
 
-## D4 — Deadlines with abandoned daemon threads
+## D4 — Bounded daemon workers
 
-**Decision.** Each attempt runs in a one-worker `ThreadPoolExecutor` with
-`future.result(timeout)`. On timeout the executor is shut down without waiting and the
-thread is abandoned.
-
-**Alternative.** No timeout (trust providers), or `SIGALRM` (Unix-only, breaks
-threads), or `asyncio.wait_for` (requires every adapter to be async).
-
-**Why.** Provider code is third-party and sometimes blocks in native/blocking calls.
-Threads cannot be killed in Python, so the honest options are "wait forever" or
-"abandon and move on". Daemon threads make abandonment safe: the interpreter can still
-exit, and a wedged provider cannot hold your program hostage.
-
-**Cost.** An abandoned thread may hold a socket until the OS reclaims it. With 38
-providers and a 25 s default, worst-case waste is bounded per call.
+Timed attempts use daemon threads with a per-client cap of 32 outstanding workers.
+A timeout limits how long the caller waits but does not cancel the provider call.
+A stuck provider can retain resources, perform side effects later, and consume a
+slot until it returns. After a stream's first content or tool-call chunk, the client
+no longer applies this deadline. `timeout=None` disables attempt supervision.
 
 ---
 
@@ -104,7 +92,7 @@ page telling the user "unknown model" is less useful than an attempt plus a trai
 says which provider rejected what.
 
 **Cost.** Typos can silently route to a *nearby* model. Acceptable: the response's
-`model` field always reports what was actually used, and pinning
+`model` field is provider-reported and may not identify the underlying model reliably; pinning
 (`Provider/model`) bypasses fuzzy matching entirely.
 
 ---

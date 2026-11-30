@@ -171,8 +171,6 @@ def open_socket(
         import ssl as _ssl
 
         ctx = _ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = _ssl.CERT_NONE
         sock = ctx.wrap_socket(sock, server_hostname=proxy.host)
 
     if is_https:

@@ -19,6 +19,7 @@ from litprinter import ic
 DEFAULT_FETCH_TIMEOUT = 10
 DEFAULT_CACHE_TTL = 86400  # 24 hours in seconds
 CACHE_DIR = Path(tempfile.gettempdir()) / "devsllm"
+_CACHE_LOCK = threading.RLock()
 
 
 class ModelFetcherCache:
@@ -45,7 +46,7 @@ class ModelFetcherCache:
         """
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         self.cache_path = CACHE_DIR / "model_cache.json"
-        self.lock = threading.Lock()
+        self.lock = _CACHE_LOCK
         self.debug = debug
         self.cache_disabled = os.getenv("DEVSLLM_NO_MODEL_CACHE", "").lower() in (
             "1",
@@ -83,14 +84,19 @@ class ModelFetcherCache:
                     ic(f"Failed to read cache: {e}")
                 return None
 
-            if provider_name not in cache_data:
+            if not isinstance(cache_data, dict) or provider_name not in cache_data:
                 return None
 
             entry = cache_data[provider_name]
-            if self._is_expired(entry["timestamp"]):
+            if not isinstance(entry, dict):
                 return None
-
-            return entry.get("models")
+            timestamp, ttl = entry.get("timestamp"), entry.get("ttl", self.ttl)
+            if not isinstance(timestamp, (int, float)) or not isinstance(ttl, (int, float)):
+                return None
+            if time.time() - timestamp > ttl:
+                return None
+            models = entry.get("models")
+            return list(models) if isinstance(models, list) else None
 
     def set(self, provider_name: str, models: list[str], ttl: Optional[int] = None) -> None:
         """Cache models for a provider.
@@ -115,18 +121,27 @@ class ModelFetcherCache:
                     if self.debug:
                         ic(f"Failed to read existing cache: {e}")
 
+            if not isinstance(cache_data, dict):
+                cache_data = {}
             cache_data[provider_name] = {
                 "models": models,
                 "timestamp": time.time(),
                 "ttl": ttl,
             }
 
+            tmp_path = None
             try:
-                with open(self.cache_path, "w") as f:
+                with tempfile.NamedTemporaryFile(mode="w", dir=self.cache_path.parent,
+                                                 encoding="utf-8", delete=False) as f:
+                    tmp_path = f.name
                     json.dump(cache_data, f, indent=2)
-            except IOError as e:
+                os.replace(tmp_path, self.cache_path)
+            except OSError as e:
                 if self.debug:
                     ic(f"Failed to write cache: {e}")
+            finally:
+                if tmp_path and os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
 
     def is_valid(self, provider_name: str) -> bool:
         """Check if a provider has a valid cached entry.
@@ -139,30 +154,6 @@ class ModelFetcherCache:
         """
         return self.get(provider_name) is not None
 
-    def _is_expired(self, timestamp: float) -> bool:
-        """Check if a cache entry has expired.
-
-        Args:
-            timestamp: Timestamp when entry was created.
-
-        Returns:
-            True if expired, False otherwise.
-        """
-        entry_data = {}
-        try:
-            if self.cache_path.exists():
-                with open(self.cache_path, "r") as f:
-                    all_data = json.load(f)
-                    # Find the provider with this timestamp to get its TTL
-                    for provider, data in all_data.items():
-                        if data.get("timestamp") == timestamp:
-                            entry_data = data
-                            break
-        except (json.JSONDecodeError, IOError):
-            pass
-
-        ttl = entry_data.get("ttl", self.ttl)
-        return (time.time() - timestamp) > ttl
 
 
 class BackgroundModelFetcher:

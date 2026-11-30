@@ -94,6 +94,7 @@ class Session:
                 cookies=self.cookies,
                 impersonate=self.impersonate,
                 http2=self.http2,
+                trust_env=self.trust_env,
                 backend="primp",
             )
         return self._client
@@ -234,6 +235,7 @@ class AsyncSession:
                 cookies=self.cookies,
                 impersonate=self.impersonate,
                 http2=self.http2,
+                trust_env=self.trust_env,
                 backend="primp",
             )
         return self._client

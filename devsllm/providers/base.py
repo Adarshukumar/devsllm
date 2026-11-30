@@ -72,7 +72,7 @@ class Tool:
             "parameters": {
                 "type": "object",
                 "properties": self.parameters,
-                "required": self.required_params or list(self.parameters.keys()),
+                "required": self.required_params if self.required_params is not None else list(self.parameters.keys()),
             },
         }
 

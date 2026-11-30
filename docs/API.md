@@ -16,10 +16,11 @@ from devsllm import ChatCompletion, ChatCompletionChunk      # response types
 Client(
     provider=None,              # Type[OpenAICompatibleProvider] — force a class
     model="auto",               # default model used by ask()
-    api_key=None,               # forwarded to providers that accept one
-    proxies=None,               # dict, passed to the transport
+    api_key=None,               # used only for a single explicitly pinned provider
+    api_keys=None,              # mapping: provider name -> credential
+    proxies=None,               # passed only to adapters explicitly accepting proxies
     exclude=None,               # iterable of provider names to never route to
-    drop_auth_providers=True,   # skip the 14 key-gated providers
+    drop_auth_providers=True,   # skip auth/policy-gated providers
     attempts=5,                 # failover budget per call
     timeout=25.0,               # hard deadline per attempt (seconds); None disables
     print_provider_info=False,  # print which provider served each call
@@ -55,11 +56,11 @@ create(
 
 * `messages` is the OpenAI list of `{"role", "content"}` dicts (`system`, `user`,
   `assistant`, `tool`).
-* `provider=` overrides addressing; `exclude=` unions with `Client.exclude`.
+* `provider=` pins an explicit provider; `exclude=` unions with `Client.exclude` and applies to pins too. Unknown explicit providers do not fall back.
 * `attempts=` overrides the client budget for this call only.
 * Unknown `**kwargs` are forwarded verbatim — providers that ignore them ignore them.
 * With `stream=True` the return value is a **generator** whose first item already
-  carries content (or the call raised).
+  carries text or tool-call content (or the call raised). Mid-stream failures are not retried.
 
 ### Response objects
 
@@ -86,7 +87,7 @@ chunk.choices[0].delta.role          # "assistant" on the first chunk, usually
 from devsllm import model as catalog      # singleton instance
 
 catalog.list()                 # {'Provider': ['id', ...], ...}
-catalog.list(refresh=True)     # re-probe providers that support live discovery
+catalog.list(refresh=True)     # rebuild declared/provider model inventory
 catalog.search("gemini")       # fuzzy search across all ids
 catalog.providers()            # provider names present in the catalogue
 catalog.count()                # total ids
@@ -146,7 +147,8 @@ Guidance:
 | `DEVSLLM_DEBUG` | keep the providers' `ic(...)` debug lines (off by default) |
 | `DEVSLLM_AGENT_BROWSER` | path to the `agent-browser` binary for browser-backed providers |
 | `DEVSLLM_AGENT_BROWSER_NPX` | allow resolving that CLI through `npx` (opt-in) |
-| provider-specific keys | read by `providers/Auth/*` when `drop_auth_providers=False` |
+| `DEVSLLM_LIQUID_COOKIE` | caller-provided Liquid session cookie; Liquid is opt-in |
+| provider-specific keys | pass explicitly through `api_keys` or a pinned `api_key`; adapter environment support varies |
 
 ---
 

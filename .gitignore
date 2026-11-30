@@ -1,0 +1,16 @@
+# Python environments, caches and packaging output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+site/
+# Local settings and secrets
+.env
+.env.*
+!.env.example

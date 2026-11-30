@@ -414,7 +414,8 @@ class Chat(BaseChat):
 
 
 class OllamaSwarm(OpenAICompatibleProvider):
-    required_auth = False
+    # Policy opt-in: this adapter may send prompts to third-party HTTP nodes.
+    required_auth = True
 
     def __init__(
         self,

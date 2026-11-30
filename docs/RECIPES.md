@@ -128,7 +128,7 @@ request path.
 ## 7. Server-side: one process, many clients
 
 ```bash
-devsllm-serve --host 0.0.0.0 --port 8099 --attempts 5 --timeout 25
+devsllm-serve --host 127.0.0.1 --port 8099 --attempts 5 --timeout 25
 ```
 
 ```python

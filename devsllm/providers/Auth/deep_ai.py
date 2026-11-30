@@ -276,7 +276,7 @@ class DeepAI(OpenAICompatibleProvider):
 
     def __init__(
         self,
-        api_key: str = "tryit-53926507126-2c8a2543c7b5638ca6b92b6e53ef2d2b",
+        api_key: Optional[str] = None,
         timeout: Optional[int] = 30,
         browser: str = "chrome",
         model: str = "standard",
@@ -297,6 +297,8 @@ class DeepAI(OpenAICompatibleProvider):
             enabled_tools: List of enabled tools
             proxies: Optional proxy configuration
         """
+        if not api_key:
+            raise ValueError("API key is required for DeepAI")
         super().__init__(proxies=proxies)
 
         # Defer model fetch to background to avoid blocking initialization
